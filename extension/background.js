@@ -1,0 +1,175 @@
+// Thunder Computer Use: a thin relay between the local thunder-cu native host and
+// Chrome's DevTools protocol. All automation logic lives in thunder-cu; this only
+// manages tabs and forwards CDP commands, so agent tabs work in the background.
+
+const HOST = "com.thunder.computer_use";
+const GROUP_TITLE = "⚡ Agent";
+const IDLE_DETACH_MS = 60_000;
+
+let port = null;
+const attached = new Set();
+const attaching = new Map(); // tabId -> in-flight attach promise
+let lastUse = 0;
+let agentGroup = null;
+
+function connect() {
+  if (port) return;
+  try {
+    port = chrome.runtime.connectNative(HOST);
+  } catch (e) {
+    port = null;
+    return;
+  }
+  port.onMessage.addListener(onMessage);
+  port.onDisconnect.addListener(() => {
+    port = null;
+    detachAll();
+  });
+}
+
+async function onMessage(msg) {
+  const { id, method, params } = msg || {};
+  try {
+    const result = await handle(method, params || {});
+    port?.postMessage({ id, result: result ?? null });
+  } catch (e) {
+    port?.postMessage({ id, error: String(e?.message || e) });
+  }
+}
+
+const tabInfo = (t) => ({ id: t.id, windowId: t.windowId, title: t.title || "", url: t.url || t.pendingUrl || "", active: t.active, agent: t.groupId !== -1 && t.groupId === agentGroup });
+
+function ensureAttached(tabId) {
+  if (attached.has(tabId)) return Promise.resolve();
+  // Concurrent callers share one attach; a second attach would fail.
+  if (!attaching.has(tabId)) {
+    attaching.set(tabId, (async () => {
+      try {
+        await chrome.debugger.attach({ tabId }, "1.3");
+        attached.add(tabId);
+        // Background tabs otherwise behave as unfocused (no focus events, throttled input).
+        await chrome.debugger.sendCommand({ tabId }, "Emulation.setFocusEmulationEnabled", { enabled: true });
+      } finally {
+        attaching.delete(tabId);
+      }
+    })());
+  }
+  return attaching.get(tabId);
+}
+
+async function detachAll() {
+  for (const tabId of [...attached]) {
+    attached.delete(tabId);
+    try { await chrome.debugger.detach({ tabId }); } catch (_) {}
+  }
+}
+
+async function addToAgentGroup(tabId) {
+  try {
+    if (agentGroup !== null) {
+      try { await chrome.tabGroups.get(agentGroup); } catch (_) { agentGroup = null; }
+    }
+    if (agentGroup === null) {
+      agentGroup = await chrome.tabs.group({ tabIds: [tabId] });
+      await chrome.tabGroups.update(agentGroup, { title: GROUP_TITLE, color: "purple", collapsed: false });
+    } else {
+      await chrome.tabs.group({ tabIds: [tabId], groupId: agentGroup });
+    }
+  } catch (_) {
+    // Tab groups are cosmetic; never fail the call over them.
+  }
+}
+
+async function handle(method, p) {
+  lastUse = Date.now();
+  switch (method) {
+    case "hello":
+      return { version: chrome.runtime.getManifest().version, userAgent: navigator.userAgent };
+    case "listTabs":
+      return (await chrome.tabs.query({})).filter((t) => t.id !== undefined).map(tabInfo);
+    case "getTab":
+      return tabInfo(await chrome.tabs.get(p.tabId));
+    case "createTab": {
+      const win = await chrome.windows.getLastFocused({ windowTypes: ["normal"] }).catch(() => null);
+      const tab = win
+        ? await chrome.tabs.create({ url: p.url || "about:blank", active: false, windowId: win.id })
+        : (await chrome.windows.create({ url: p.url || "about:blank", focused: false })).tabs[0];
+      await chrome.tabs.update(tab.id, { muted: true }).catch(() => {});
+      await addToAgentGroup(tab.id);
+      return tabInfo(await chrome.tabs.get(tab.id));
+    }
+    case "closeTab":
+      attached.delete(p.tabId);
+      await chrome.tabs.remove(p.tabId);
+      return null;
+    case "showTab": {
+      // Only for explicit hand-off to the user.
+      const t = await chrome.tabs.update(p.tabId, { active: true });
+      await chrome.windows.update(t.windowId, { focused: true });
+      return tabInfo(t);
+    }
+    case "cdp":
+      await ensureAttached(p.tabId);
+      try {
+        return await chrome.debugger.sendCommand({ tabId: p.tabId }, p.method, p.params || {});
+      } catch (e) {
+        // Re-attach once if the debugger was detached under us (navigation to a new process, user cancel).
+        if (String(e?.message || e).includes("not attached")) {
+          attached.delete(p.tabId);
+          await ensureAttached(p.tabId);
+          return await chrome.debugger.sendCommand({ tabId: p.tabId }, p.method, p.params || {});
+        }
+        throw e;
+      }
+    case "cdpBatch": {
+      // Several commands in one native-messaging round trip, in order.
+      await ensureAttached(p.tabId);
+      const out = [];
+      for (const c of p.commands || []) out.push(await chrome.debugger.sendCommand({ tabId: p.tabId }, c.method, c.params || {}));
+      return out;
+    }
+    case "download": {
+      const opts = { url: p.url, saveAs: false, conflictAction: "uniquify" };
+      if (p.filename) opts.filename = p.filename;
+      return { id: await chrome.downloads.download(opts) };
+    }
+    case "downloadStatus": {
+      const [d] = await chrome.downloads.search({ id: p.id });
+      if (!d) throw new Error("The download was removed.");
+      return { state: d.state, path: d.filename, bytes: d.bytesReceived, total: d.totalBytes, error: d.error || null, url: d.finalUrl || d.url, mime: d.mime };
+    }
+    case "findDownload": {
+      const [d] = await chrome.downloads.search({ startedAfter: new Date(p.since || 0).toISOString(), orderBy: ["-startTime"], limit: 1 });
+      return d ? { id: d.id } : null;
+    }
+    case "activeTab": {
+      const t = await chrome.tabs.get(p.tabId);
+      const [a] = await chrome.tabs.query({ windowId: t.windowId, active: true });
+      return a ? a.id : null;
+    }
+    case "restoreTab":
+      // Re-select the user's tab without focusing the window.
+      await chrome.tabs.update(p.tabId, { active: true });
+      return null;
+    case "detachAll":
+      await detachAll();
+      return null;
+    default:
+      throw new Error(`unknown method ${method}`);
+  }
+}
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+chrome.debugger.onDetach.addListener(({ tabId }) => attached.delete(tabId));
+chrome.tabs.onRemoved.addListener((tabId) => attached.delete(tabId));
+
+// Keep a connection to the host and drop the "debugging this browser" bar when idle.
+chrome.alarms.create("thunder-keepalive", { periodInMinutes: 0.5 });
+chrome.alarms.onAlarm.addListener(() => {
+  connect();
+  if (attached.size && Date.now() - lastUse > IDLE_DETACH_MS) detachAll();
+});
+chrome.runtime.onStartup.addListener(connect);
+chrome.runtime.onInstalled.addListener(connect);
+connect();

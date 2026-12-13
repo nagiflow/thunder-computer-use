@@ -1,0 +1,38 @@
+[package]
+name = "thunder-cu"
+version = "0.2.0"
+edition = "2024"
+rust-version = "1.88"
+description = "Fast, background computer use for AI agents: an MCP server that drives macOS apps and browser tabs without taking over your mouse, keyboard or focus."
+license = "MIT"
+repository = "https://github.com/nagiflow/thunder-computer-use"
+homepage = "https://github.com/nagiflow/thunder-computer-use"
+readme = "README.md"
+keywords = ["mcp", "computer-use", "automation", "accessibility", "agents"]
+categories = ["command-line-utilities", "accessibility", "development-tools"]
+exclude = ["/scripts", "/.github"]
+
+[[bin]]
+name = "thunder-cu"
+path = "src/main.rs"
+
+[dependencies]
+rquickjs = "0.15.0"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6.2"
+dispatch2 = "0.3.1"
+libc = "0.2.191"
+objc2 = "0.6.5"
+objc2-app-kit = "0.3.2"
+objc2-core-graphics = "0.3.2"
+objc2-foundation = "0.3.2"
+objc2-screen-capture-kit = "0.3.2"
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"

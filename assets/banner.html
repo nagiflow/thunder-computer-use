@@ -1,0 +1,40 @@
+<!doctype html>
+<!-- Source for assets/banner.png. Render: see assets/render.sh -->
+<html><head><meta charset="utf-8"><style>
+@font-face{font-family:SFV;src:url(file:///System/Library/Fonts/SFNS.ttf)}
+@font-face{font-family:SFM;src:url(file:///System/Library/Fonts/SFNSMono.ttf)}
+:root{--ink:#0B0A14;--uv:#7A5CFF;--ion:#2BE8FF;--chalk:#F6F4FF}
+html,body{margin:0;width:1280px;height:400px;background:var(--ink);overflow:hidden}
+.stage{position:relative;width:1280px;height:400px;
+  background:
+    radial-gradient(ellipse at 30% 50%, rgba(122,92,255,.16), transparent 60%),
+    radial-gradient(circle, rgba(246,244,255,.09) 1px, transparent 1.4px) 0 0/24px 24px,
+    var(--ink)}
+svg.trail{position:absolute;inset:0}
+.mark{position:absolute;left:286px;top:92px;width:176px;height:176px}
+.coord{position:absolute;left:330px;top:76px;font:500 12px SFM;letter-spacing:.08em;color:rgba(246,244,255,.42)}
+.word{position:absolute;left:498px;top:104px;color:var(--chalk);
+  font:116px/1 SFV;font-variation-settings:'wght' 880,'wdth' 150;letter-spacing:-.035em}
+.sub{position:absolute;left:504px;top:236px;font:600 19px SFM;letter-spacing:.42em;color:var(--chalk)}
+.line{position:absolute;left:504px;top:282px;font:500 15px SFM;letter-spacing:.02em;color:rgba(246,244,255,.62)}
+.line b{color:var(--ion);font-weight:700}
+.line i{font-style:normal;color:var(--uv)}
+</style></head><body><div class="stage">
+  <!-- the path the agent cursor took to get here -->
+  <svg class="trail" viewBox="0 0 1280 400">
+    <defs><linearGradient id="g" x1="0" x2="1"><stop offset="0" stop-color="#7A5CFF" stop-opacity="0"/><stop offset=".55" stop-color="#7A5CFF"/><stop offset="1" stop-color="#2BE8FF"/></linearGradient></defs>
+    <path d="M-20 330 C 90 318, 120 210, 190 190 S 272 144, 326 108" fill="none" stroke="url(#g)" stroke-width="2.4" stroke-linecap="round" stroke-dasharray="1 9"/>
+    <circle cx="190" cy="190" r="3.5" fill="#7A5CFF"/>
+    <circle cx="190" cy="190" r="11" fill="none" stroke="#7A5CFF" stroke-opacity=".45" stroke-width="1.5"/>
+  </svg>
+  <div class="coord">x 326 · y 108</div>
+  <svg class="mark" viewBox="0 0 64 64">
+    <defs><path id="b" d="M15 5 L15 43 L23 36 L17.5 59 L38 33.5 L29.5 33.5 L40 29 Z"/></defs>
+    <use href="#b" fill="#7A5CFF" transform="translate(-3.4 2.2)"/>
+    <use href="#b" fill="#2BE8FF" transform="translate(3.4 -1.4)"/>
+    <use href="#b" fill="#F6F4FF" stroke="#0B0A14" stroke-width="1.6" stroke-linejoin="round"/>
+  </svg>
+  <div class="word">thunder</div>
+  <div class="sub">COMPUTER USE</div>
+  <div class="line"><b>8×</b> faster than built-in computer use <i>/</i> your cursor stays yours</div>
+</div></body></html>

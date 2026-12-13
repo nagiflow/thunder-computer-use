@@ -1,0 +1,20 @@
+name: ci
+# Cheap Linux checks only. macOS builds, clippy and tests run locally
+# (scripts/release.sh); GitHub's macOS runners are too expensive for this project.
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - run: cargo fmt --check
+      - run: for f in extension/background.js src/prelude.js src/browser/page.js; do node --check "$f"; done
+      - run: for f in install.sh scripts/*.sh benchmarks/thunder/run.sh; do sh -n "$f"; done
+      - run: python3 -c "import json; json.load(open('extension/manifest.json'))"

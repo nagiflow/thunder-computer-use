@@ -1,0 +1,529 @@
+//! Code mode: a persistent QuickJS session exposing the `cua` API. One model turn
+//! can run any number of actions, which is what makes the loop fast.
+
+use crate::mac::cursor;
+use crate::mac::desktop::{Desktop, Point, StateOpts};
+use crate::mac::input::{self, Button};
+use rquickjs::{Context, Ctx, Exception, Function, Runtime, Value};
+use serde_json::{Value as J, json};
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::{Duration, Instant};
+
+pub const DOCS: &str = include_str!("docs.md");
+const PRELUDE: &str = include_str!("prelude.js");
+/// Hard cap per call so a runaway loop can't hang the server.
+const CALL_TIMEOUT: Duration = Duration::from_secs(300);
+
+pub enum Item {
+    Text(String),
+    Image { data: Vec<u8>, mime: &'static str },
+}
+
+pub struct Output {
+    pub items: Vec<Item>,
+    pub is_error: bool,
+}
+
+struct Shared {
+    desktop: Desktop,
+    browser: crate::browser::Browser,
+    out: Vec<Item>,
+}
+
+pub struct Repl {
+    rt: Runtime,
+    ctx: Context,
+    shared: Rc<RefCell<Shared>>,
+    docs_sent: bool,
+    deadline: Arc<AtomicU64>,
+    epoch: Instant,
+}
+
+impl Repl {
+    pub fn new(cancel: Arc<AtomicBool>) -> Repl {
+        let rt = Runtime::new().expect("quickjs runtime");
+        rt.set_memory_limit(512 << 20);
+        let epoch = Instant::now();
+        let deadline = Arc::new(AtomicU64::new(u64::MAX));
+        {
+            let deadline = deadline.clone();
+            rt.set_interrupt_handler(Some(Box::new(move || {
+                cancel.load(Ordering::Relaxed) || epoch.elapsed().as_millis() as u64 > deadline.load(Ordering::Relaxed)
+            })));
+        }
+        let shared = Rc::new(RefCell::new(Shared { desktop: Desktop::default(), browser: Default::default(), out: vec![] }));
+        let ctx = Self::make_context(&rt, &shared);
+        Repl { rt, ctx, shared, docs_sent: false, deadline, epoch }
+    }
+
+    fn make_context(rt: &Runtime, shared: &Rc<RefCell<Shared>>) -> Context {
+        let ctx = Context::full(rt).expect("quickjs context");
+        ctx.with(|ctx| {
+            let sh = shared.clone();
+            let f = Function::new(ctx.clone(), move |ctx: Ctx<'_>, method: String, args: String| -> rquickjs::Result<String> {
+                let args: J = serde_json::from_str(&args).unwrap_or(J::Null);
+                let r = dispatch(&mut sh.borrow_mut(), &method, &args);
+                match r {
+                    Ok(J::Null) => Ok(String::new()),
+                    Ok(v) => Ok(v.to_string()),
+                    Err(msg) => Err(Exception::throw_message(&ctx, &msg)),
+                }
+            })
+            .expect("native fn");
+            ctx.globals().set("__call", f).expect("set __call");
+            ctx.eval::<(), _>(PRELUDE).expect("prelude");
+        });
+        ctx
+    }
+
+    /// Discard all JS bindings (apps and sessions stay open).
+    pub fn reset(&mut self) {
+        self.ctx = Self::make_context(&self.rt, &self.shared);
+    }
+
+    pub fn run(&mut self, code: &str) -> Output {
+        self.deadline.store(self.epoch.elapsed().as_millis() as u64 + CALL_TIMEOUT.as_millis() as u64, Ordering::Relaxed);
+        self.shared.borrow_mut().out.clear();
+        let mut is_error = false;
+        let mut tail = None;
+        self.ctx.with(|ctx| {
+            let result = ctx.eval_promise(code).and_then(|p| p.finish::<Value>());
+            match result {
+                Ok(v) => {
+                    let inner: Value = v.as_object().and_then(|o| o.get("value").ok()).unwrap_or(v);
+                    if !inner.is_undefined() {
+                        tail = Some(match inner.as_string() {
+                            Some(s) => s.to_string().unwrap_or_default(),
+                            None => ctx
+                                .json_stringify(inner)
+                                .ok()
+                                .flatten()
+                                .and_then(|s| s.to_string().ok())
+                                .unwrap_or_else(|| "[unserializable value]".into()),
+                        });
+                    }
+                }
+                Err(e) => {
+                    is_error = true;
+                    tail = Some(describe_error(&ctx, e));
+                }
+            }
+        });
+        let mut items = std::mem::take(&mut self.shared.borrow_mut().out);
+        if let Some(t) = tail {
+            items.push(Item::Text(t));
+        }
+        cap_output(&mut items);
+        if !self.docs_sent {
+            self.docs_sent = true;
+            items.insert(0, Item::Text(DOCS.to_string()));
+        }
+        cursor::hide_after(Duration::from_millis(1200));
+        // Drop this call's garbage (snapshot strings, JSON) now, not at some later threshold.
+        self.rt.run_gc();
+        Output { items, is_error }
+    }
+
+    pub fn desktop(&self) -> std::cell::RefMut<'_, Desktop> {
+        std::cell::RefMut::map(self.shared.borrow_mut(), |s| &mut s.desktop)
+    }
+}
+
+/// Keep one call's text output within a model-friendly budget.
+const MAX_OUTPUT_CHARS: usize = 100_000;
+
+fn cap_output(items: &mut [Item]) {
+    let mut left = MAX_OUTPUT_CHARS;
+    for it in items.iter_mut() {
+        if let Item::Text(t) = it {
+            if t.len() > left {
+                let cut = (0..=left.min(t.len())).rev().find(|i| t.is_char_boundary(*i)).unwrap_or(0);
+                let total = t.len();
+                t.truncate(cut);
+                t.push_str(&format!(
+                    "\n[output truncated: {} of {total} characters shown. Narrow the request, scroll, or use write() on a slice.]",
+                    cut
+                ));
+            }
+            left = left.saturating_sub(t.len());
+        }
+    }
+}
+
+fn describe_error(ctx: &Ctx<'_>, e: rquickjs::Error) -> String {
+    if let rquickjs::Error::Exception = e {
+        let v = ctx.catch();
+        if let Some(ex) = v.as_exception() {
+            let msg = ex.message().unwrap_or_default();
+            if msg == "interrupted" {
+                return "Error: execution was cancelled or exceeded the time limit.".into();
+            }
+            let stack = ex.stack().unwrap_or_default();
+            let stack: String =
+                stack.lines().filter(|l| l.contains("<eval>") || l.contains("<input>")).take(3).collect::<Vec<_>>().join("\n");
+            return if stack.is_empty() { format!("Error: {msg}") } else { format!("Error: {msg}\n{stack}") };
+        }
+        if let Some(s) = v.as_string() {
+            return format!("Error: {}", s.to_string().unwrap_or_default());
+        }
+        return "Error: (non-Error value thrown)".into();
+    }
+    if matches!(e, rquickjs::Error::WouldBlock) {
+        return "Error: the code awaited a promise that can never resolve (all cua calls are synchronous; no timers or I/O exist).".into();
+    }
+    let s = e.to_string();
+    if s.contains("interrupted") {
+        return "Error: execution was cancelled or exceeded the time limit.".into();
+    }
+    format!("Error: {s}")
+}
+
+fn s<'a>(a: &'a J, k: &str) -> &'a str {
+    a.get(k).and_then(J::as_str).unwrap_or("")
+}
+
+fn pid(a: &J) -> Result<i32, String> {
+    a.get("pid").and_then(J::as_i64).map(|p| p as i32).ok_or_else(|| "missing app pid".to_string())
+}
+
+fn point(t: &J) -> Result<Point, String> {
+    if let Some(id) = t.get("element").and_then(J::as_u64) {
+        return Ok(Point::Element(u32::try_from(id).map_err(|_| format!("element ID {id} is out of range"))?));
+    }
+    match (t.get("x").and_then(J::as_f64), t.get("y").and_then(J::as_f64)) {
+        (Some(x), Some(y)) => Ok(Point::Coord(x, y)),
+        _ => Err("target must be an element ID or [x, y]".into()),
+    }
+}
+
+fn modifiers(k: Option<&str>) -> Result<u64, String> {
+    let Some(k) = k.filter(|k| !k.is_empty()) else {
+        return Ok(0);
+    };
+    // "cmd+shift" -> parse with a dummy key.
+    input::parse_combo(&format!("{k}+a")).map(|(_, f)| f)
+}
+
+fn dispatch(sh: &mut Shared, method: &str, a: &J) -> Result<J, String> {
+    if let Some(m) = method.strip_prefix("tab.") {
+        return dispatch_tab(sh, m, a);
+    }
+    let d = &mut sh.desktop;
+    match method {
+        "write" => {
+            sh.out.push(Item::Text(s(a, "text").to_string()));
+            Ok(J::Null)
+        }
+        "help" => {
+            sh.out.push(Item::Text(DOCS.to_string()));
+            Ok(J::Null)
+        }
+        "sleep" => {
+            let ms = a.get("ms").and_then(J::as_f64).unwrap_or(0.0).clamp(0.0, 30_000.0);
+            std::thread::sleep(Duration::from_millis(ms as u64));
+            Ok(J::Null)
+        }
+        "listApps" => Ok(serde_json::to_value(d.list_apps()).unwrap()),
+        "getState" => {
+            let apps = d.list_apps();
+            let wins = d.windows(None);
+            let mut text = String::from("Running apps (frontmost first):\n");
+            for a in &apps {
+                text.push_str(&format!(
+                    "- {} ({}){}\n",
+                    a.name,
+                    a.bundle_id.as_deref().unwrap_or("-"),
+                    if a.active { " [frontmost]" } else { "" }
+                ));
+            }
+            text.push_str("Windows:\n");
+            for w in wins.iter().take(40) {
+                text.push_str(&format!("- {}: \"{}\" {:?}\n", w.app, w.title, w.bounds.map(|v| v as i64)));
+            }
+            sh.out.push(Item::Text(text));
+            Ok(J::Null)
+        }
+        "getApp" => {
+            let pid = d.get_app(s(a, "query"))?;
+            let name = d.app_name(pid);
+            if a.get("emit").and_then(J::as_bool).unwrap_or(true) {
+                let text = d.state(pid, StateOpts { full: true })?;
+                sh.out.push(Item::Text(text));
+            }
+            Ok(json!({"pid": pid, "name": name}))
+        }
+        "state" => {
+            let pid = pid(a)?;
+            let window = a.get("window").filter(|w| !w.is_null());
+            if let Some(w) = window {
+                d.choose_window(pid, w.as_u64().map(|n| n.to_string()).unwrap_or_else(|| w.as_str().unwrap_or("").to_string()))?;
+            }
+            let text = d.state(pid, StateOpts { full: a.get("full").and_then(J::as_bool).unwrap_or(false) || window.is_some() })?;
+            if a.get("emit").and_then(J::as_bool).unwrap_or(true) {
+                sh.out.push(Item::Text(text));
+                Ok(J::Null)
+            } else {
+                Ok(J::String(text))
+            }
+        }
+        "screenshot" => {
+            let pid = pid(a)?;
+            let shot = d.screenshot(pid, a.get("maxEdge").and_then(J::as_u64).map(|v| v as usize))?;
+            let meta = json!({"width": shot.width, "height": shot.height, "scale": shot.scale});
+            sh.out.push(Item::Image { data: shot.jpeg, mime: "image/jpeg" });
+            Ok(meta)
+        }
+        "click" => {
+            let pid = pid(a)?;
+            let button = match s(a, "button") {
+                "right" => Button::Right,
+                "middle" => Button::Middle,
+                _ => Button::Left,
+            };
+            let count = a.get("count").and_then(J::as_u64).unwrap_or(1).clamp(1, 3) as u32;
+            let flags = modifiers(a.get("key").and_then(J::as_str))?;
+            let hold = Duration::from_millis(a.get("durationMs").and_then(J::as_u64).unwrap_or(50).min(30_000));
+            d.click(pid, point(&a["target"])?, button, count, flags, hold)?;
+            Ok(J::Null)
+        }
+        "drag" => {
+            d.drag(pid(a)?, point(&a["from"])?, point(&a["to"])?)?;
+            Ok(J::Null)
+        }
+        "scroll" => {
+            let pages = a.get("pages").and_then(J::as_f64).unwrap_or(1.0).clamp(0.1, 50.0);
+            d.scroll(pid(a)?, point(&a["target"])?, s(a, "direction"), pages)?;
+            Ok(J::Null)
+        }
+        "setValue" => {
+            d.set_value(pid(a)?, id(a)?, s(a, "value"), a.get("submit").and_then(J::as_bool).unwrap_or(false))?;
+            Ok(J::Null)
+        }
+        "selectText" => {
+            d.select_text(pid(a)?, id(a)?, s(a, "text"), a.get("prefix").and_then(J::as_str), a.get("suffix").and_then(J::as_str))?;
+            Ok(J::Null)
+        }
+        "secondaryAction" => {
+            d.secondary_action(pid(a)?, id(a)?, s(a, "action"))?;
+            Ok(J::Null)
+        }
+        "pressKey" => {
+            let hold = Duration::from_millis(a.get("durationMs").and_then(J::as_u64).unwrap_or(30).min(30_000));
+            d.press_key(pid(a)?, s(a, "key"), hold)?;
+            Ok(J::Null)
+        }
+        "typeText" => {
+            d.type_text(pid(a)?, s(a, "text"))?;
+            Ok(J::Null)
+        }
+        "paste" => {
+            d.paste(pid(a)?, s(a, "text"))?;
+            Ok(J::Null)
+        }
+        "windows" => match a.get("pid").and_then(J::as_i64) {
+            Some(p) => d.app_windows(p as i32),
+            None => Ok(serde_json::to_value(d.windows(None)).unwrap()),
+        },
+        m => Err(format!("unknown method {m}")),
+    }
+}
+
+fn id(a: &J) -> Result<u32, String> {
+    a.get("id").and_then(J::as_u64).and_then(|v| u32::try_from(v).ok()).ok_or_else(|| "missing or invalid element id".to_string())
+}
+
+/// Wait for a browser download to finish. If the browser stops at its own Save
+/// panel ("ask where to save"), confirm it with the suggested name and folder,
+/// then give back the tab and app the user had in front.
+fn finish_download(sh: &mut Shared, tab: i64, id: i64, timeout: Duration, before: (Option<i64>, Option<i32>)) -> Result<J, String> {
+    let deadline = Instant::now() + timeout;
+    let started = Instant::now();
+    let mut confirmed_at: Option<Instant> = None;
+    loop {
+        let st = sh.browser.download_status(id)?;
+        match st["state"].as_str() {
+            Some("complete") => break,
+            Some("interrupted") => return Err(format!("Download failed: {}", st["error"].as_str().unwrap_or("interrupted"))),
+            _ => {}
+        }
+        let waiting_for_name = st["path"].as_str().is_none_or(str::is_empty);
+        if std::env::var_os("THUNDER_DEBUG").is_some() {
+            eprintln!(
+                "[download] {:>5} ms state={} bytes={} named={}",
+                started.elapsed().as_millis(),
+                st["state"],
+                st["bytes"],
+                !waiting_for_name
+            );
+        }
+        if waiting_for_name
+            && started.elapsed() > Duration::from_millis(150)
+            && confirmed_at.is_none_or(|t| t.elapsed() > Duration::from_millis(1500))
+            && let Some(pid) = sh.browser.browser_pid()
+            && sh.desktop.confirm_save_panel(pid).unwrap_or(false)
+        {
+            confirmed_at = Some(Instant::now());
+        }
+        if Instant::now() > deadline {
+            let hint = if waiting_for_name { " The browser is waiting for a Save location." } else { "" };
+            return Err(format!("Download not finished ({}/{} bytes).{hint}", st["bytes"], st["total"]));
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let st = sh.browser.download_status(id)?;
+    // A Save panel makes the browser show the tab (and itself); undo that.
+    if confirmed_at.is_some() {
+        if let Some(prev) = before.0
+            && prev != tab
+        {
+            sh.browser.restore_tab(prev);
+        }
+        if let (Some(prev), Some(bp)) = (before.1, sh.browser.browser_pid())
+            && prev != bp
+            && crate::mac::apps::frontmost_pid() == Some(bp)
+        {
+            crate::mac::focus::set_front(prev);
+        }
+    }
+    Ok(json!({"path": st["path"], "bytes": st["bytes"], "url": st["url"], "mime": st["mime"]}))
+}
+
+fn tab_target(t: &J) -> Result<crate::browser::Target, String> {
+    Ok(match point(t)? {
+        Point::Element(i) => crate::browser::Target::Element(i),
+        Point::Coord(x, y) => crate::browser::Target::Coord(x, y),
+    })
+}
+
+fn dispatch_tab(sh: &mut Shared, m: &str, a: &J) -> Result<J, String> {
+    let b = &mut sh.browser;
+    let tab = || a.get("tab").and_then(J::as_i64).ok_or_else(|| "missing tab id".to_string());
+    let emit_state = |sh: &mut Shared, tab: i64| -> Result<(), String> {
+        if a.get("emit").and_then(J::as_bool).unwrap_or(true) {
+            let t = sh.browser.state(tab, true)?;
+            sh.out.push(Item::Text(t));
+        }
+        Ok(())
+    };
+    match m {
+        "list" => b.list_tabs(),
+        "get" => {
+            let tabs = b.list_tabs()?;
+            let arr = tabs.as_array().cloned().unwrap_or_default();
+            let found = if let Some(id) = a.get("id").and_then(J::as_i64) {
+                arr.into_iter().find(|t| t["id"].as_i64() == Some(id))
+            } else {
+                let q = a.get("text").or(a.get("url")).or(a.get("title")).and_then(J::as_str).unwrap_or("").to_lowercase();
+                arr.into_iter().find(|t| {
+                    t["url"].as_str().unwrap_or("").to_lowercase().contains(&q)
+                        || t["title"].as_str().unwrap_or("").to_lowercase().contains(&q)
+                })
+            };
+            let t = found.ok_or("No tab matches. Use cua.listTabs() to see open tabs, or cua.createTab(url).")?;
+            emit_state(sh, t["id"].as_i64().unwrap_or(0))?;
+            Ok(t)
+        }
+        "create" => {
+            let t = b.create_tab(s(a, "url"))?;
+            emit_state(sh, t["id"].as_i64().unwrap_or(0))?;
+            Ok(t)
+        }
+        "state" => {
+            let t = b.state(tab()?, a.get("full").and_then(J::as_bool).unwrap_or(false))?;
+            if a.get("emit").and_then(J::as_bool).unwrap_or(true) {
+                sh.out.push(Item::Text(t));
+                Ok(J::Null)
+            } else {
+                Ok(J::String(t))
+            }
+        }
+        "click" => {
+            let mods = modifiers(a.get("key").and_then(J::as_str))?;
+            // mac flags -> CDP modifier bits (Alt=1, Ctrl=2, Meta=4, Shift=8)
+            let cdp = (if mods & input::OPTION != 0 { 1 } else { 0 })
+                | (if mods & input::CONTROL != 0 { 2 } else { 0 })
+                | (if mods & input::COMMAND != 0 { 4 } else { 0 })
+                | (if mods & input::SHIFT != 0 { 8 } else { 0 });
+            let button = match s(a, "button") {
+                "right" => "right",
+                "middle" => "middle",
+                _ => "left",
+            };
+            b.click(tab()?, tab_target(&a["target"])?, button, a.get("count").and_then(J::as_u64).unwrap_or(1).clamp(1, 3) as u32, cdp)?;
+            Ok(J::Null)
+        }
+        "type" => b.type_text(tab()?, s(a, "text")).map(|_| J::Null),
+        "fill" => b.fill(tab()?, id(a)?, s(a, "value")).map(|_| J::Null),
+        "select" => b.select_option(tab()?, id(a)?, s(a, "option")).map(J::String),
+        "key" => b.press_key(tab()?, s(a, "key")).map(|_| J::Null),
+        "scroll" => {
+            let t = match a.get("target") {
+                Some(t) if !t.is_null() => Some(tab_target(t)?),
+                _ => None,
+            };
+            b.scroll(tab()?, t, s(a, "direction"), a.get("pages").and_then(J::as_f64).unwrap_or(1.0)).map(|_| J::Null)
+        }
+        "goto" => b.goto(tab()?, s(a, "url")).map(|_| J::Null),
+        "history" => b.history(tab()?, s(a, "js")).map(|_| J::Null),
+        "eval" => b.evaluate(tab()?, s(a, "code")),
+        "screenshot" => {
+            let data = b.screenshot(tab()?)?;
+            sh.out.push(Item::Image { data, mime: "image/jpeg" });
+            Ok(J::Null)
+        }
+        "setFiles" => {
+            let paths: Vec<String> =
+                a["paths"].as_array().map(|v| v.iter().filter_map(|p| p.as_str().map(str::to_string)).collect()).unwrap_or_default();
+            if paths.is_empty() {
+                return Err("setFiles needs at least one file path".into());
+            }
+            b.set_files(tab()?, id(a)?, &paths).map(|names| json!(names))
+        }
+        "download" => {
+            let tab = tab()?;
+            let timeout = Duration::from_millis(a["timeoutMs"].as_u64().unwrap_or(60_000));
+            let dir = match a.get("dir").and_then(J::as_str) {
+                Some(d) => std::path::PathBuf::from(d),
+                None => std::path::PathBuf::from(std::env::var("HOME").unwrap_or_default()).join("Downloads"),
+            };
+            if !dir.is_dir() {
+                return Err(format!("Download folder {} does not exist.", dir.display()));
+            }
+            // Fast path: fetch inside the page. Fallback: the browser's download manager.
+            let (url, suggested) = b.link_target(tab, &a["target"])?;
+            match b.fetch_download(tab, &url, &suggested, &dir) {
+                Ok(v) => Ok(v),
+                Err(e) => {
+                    if std::env::var_os("THUNDER_DEBUG").is_some() {
+                        eprintln!("[download] in-page fetch failed ({e}); using the download manager");
+                    }
+                    let before = (b.active_tab(tab), crate::mac::apps::frontmost_pid());
+                    let id = b.start_download(tab, &a["target"])?;
+                    finish_download(sh, tab, id, timeout, before)
+                }
+            }
+        }
+        "waitDownload" => {
+            let tab = tab()?;
+            let timeout = Duration::from_millis(a["timeoutMs"].as_u64().unwrap_or(30_000));
+            let deadline = Instant::now() + timeout;
+            let id = loop {
+                if let Some(id) = sh.browser.find_download()? {
+                    break id;
+                }
+                if Instant::now() > deadline {
+                    return Err("No download started. For a link, tab.download(id) starts and saves it directly.".into());
+                }
+                std::thread::sleep(Duration::from_millis(40));
+            };
+            finish_download(sh, tab, id, deadline.saturating_duration_since(Instant::now()), (None, None))
+        }
+        "cdp" => b.raw_cdp(tab()?, s(a, "method"), a.get("params").cloned().unwrap_or(json!({}))),
+        "show" => b.show(tab()?).map(|_| J::Null),
+        "close" => b.close(tab()?).map(|_| J::Null),
+        m => Err(format!("unknown tab method {m}")),
+    }
+}

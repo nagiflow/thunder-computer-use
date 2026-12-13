@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <!-- Bolt cursor: an arrow pointer whose tail is a lightning strike.
+       The offset echoes are the cursor moving faster than the eye. -->
+  <defs>
+    <path id="bolt" d="M15 5 L15 43 L23 36 L17.5 59 L38 33.5 L29.5 33.5 L40 29 Z"/>
+  </defs>
+  <use href="#bolt" fill="#7A5CFF" transform="translate(-3.4 2.2)"/>
+  <use href="#bolt" fill="#2BE8FF" transform="translate(3.4 -1.4)"/>
+  <use href="#bolt" fill="#F6F4FF" stroke="#0B0A14" stroke-width="2" stroke-linejoin="round"/>
+</svg>

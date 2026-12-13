@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+  <defs>
+    <pattern id="dots" width="12" height="12" patternUnits="userSpaceOnUse"><circle cx="6" cy="6" r="1" fill="#F6F4FF" fill-opacity=".10"/></pattern>
+    <radialGradient id="glow" cx=".4" cy=".45" r=".6"><stop offset="0" stop-color="#7A5CFF" stop-opacity=".35"/><stop offset="1" stop-color="#7A5CFF" stop-opacity="0"/></radialGradient>
+    <path id="b" d="M15 5 L15 43 L23 36 L17.5 59 L38 33.5 L29.5 33.5 L40 29 Z"/>
+    <clipPath id="tile"><rect width="128" height="128" rx="30"/></clipPath>
+  </defs>
+  <g clip-path="url(#tile)">
+    <rect width="128" height="128" fill="#0B0A14"/>
+    <rect width="128" height="128" fill="url(#dots)"/>
+    <rect width="128" height="128" fill="url(#glow)"/>
+    <g transform="translate(22 16) scale(1.55)">
+      <use href="#b" fill="#7A5CFF" transform="translate(-3.4 2.2)"/>
+      <use href="#b" fill="#2BE8FF" transform="translate(3.4 -1.4)"/>
+      <use href="#b" fill="#F6F4FF" stroke="#0B0A14" stroke-width="2" stroke-linejoin="round"/>
+    </g>
+  </g>
+</svg>
