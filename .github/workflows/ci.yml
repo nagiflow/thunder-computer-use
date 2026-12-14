@@ -1,6 +1,4 @@
 name: ci
-# Cheap Linux checks only. macOS builds, clippy and tests run locally
-# (scripts/release.sh); GitHub's macOS runners are too expensive for this project.
 on:
   push:
     branches: [main, master]
@@ -16,5 +14,18 @@ jobs:
           components: rustfmt
       - run: cargo fmt --check
       - run: for f in extension/background.js src/prelude.js src/browser/page.js; do node --check "$f"; done
+      - run: node --test tests/*.test.mjs
       - run: for f in install.sh scripts/*.sh benchmarks/thunder/run.sh; do sh -n "$f"; done
       - run: python3 -c "import json; json.load(open('extension/manifest.json'))"
+
+  test:
+    # The code is macOS-only. Unit tests need no Accessibility or Screen Recording permission.
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo test

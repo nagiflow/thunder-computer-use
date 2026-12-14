@@ -2,6 +2,7 @@
 
 ```sh
 cargo build && cargo test
+node --test tests/*.test.mjs                           # extension unit tests
 cargo clippy --all-targets && cargo fmt --check
 python3 scripts/mcp_smoke.py target/debug/thunder-cu   # live end-to-end test (drives TextEdit)
 python3 scripts/bench.py --app Finder --server "thunder=target/release/thunder-cu mcp"

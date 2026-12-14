@@ -331,5 +331,57 @@ mod tests {
         assert_eq!(super::base64(b"f"), "Zg==");
         assert_eq!(super::base64(b"fo"), "Zm8=");
         assert_eq!(super::base64(b"foobar"), "Zm9vYmFy");
+        assert_eq!(super::base64(&[0xff, 0xfe]), "//4=");
+    }
+
+    #[test]
+    fn tool_schemas_are_well_formed() {
+        let tools = super::tools();
+        let tools = tools.as_array().unwrap();
+        let mut names = std::collections::HashSet::new();
+        for t in tools {
+            let name = t["name"].as_str().unwrap();
+            assert!(names.insert(name), "duplicate tool {name}");
+            assert!(!t["description"].as_str().unwrap().is_empty(), "{name} has no description");
+            let s = &t["inputSchema"];
+            assert_eq!(s["type"], "object", "{name}");
+            let props = s["properties"].as_object().unwrap();
+            for r in s["required"].as_array().into_iter().flatten() {
+                assert!(props.contains_key(r.as_str().unwrap()), "{name} requires unknown {r}");
+            }
+        }
+        for n in ["js", "js_reset", "click", "get_app_state", "type_text", "press_key", "list_apps"] {
+            assert!(names.contains(n), "missing tool {n}");
+        }
+    }
+
+    #[test]
+    fn arguments() {
+        use crate::mac::desktop::Point;
+        use serde_json::json;
+        assert_eq!(super::idx(&json!({"element_index": " 12 "})), Some(12));
+        assert_eq!(super::idx(&json!({"element_index": 3})), Some(3));
+        assert_eq!(super::idx(&json!({"element_index": -1})), None);
+        assert_eq!(super::idx(&json!({"element_index": "x"})), None);
+        assert_eq!(super::idx(&json!({})), None);
+        assert!(matches!(super::at(&json!({"element_index": "4", "x": 1})), Ok(Some(Point::Element(4)))));
+        assert!(matches!(super::at(&json!({"x": 1.5, "y": 2})), Ok(Some(Point::Coord(x, y))) if x == 1.5 && y == 2.0));
+        assert!(matches!(super::at(&json!({})), Ok(None)));
+        assert!(super::at(&json!({"x": 1})).is_err());
+        assert_eq!(super::str_arg(&json!({"app": "Notes"}), "app"), Some("Notes"));
+        assert_eq!(super::str_arg(&json!({"app": 1}), "app"), None);
+    }
+
+    #[test]
+    fn render_output() {
+        use crate::repl::{Item, Output};
+        let o = Output { items: vec![Item::Text("hi".into()), Item::Image { data: b"img".to_vec(), mime: "image/jpeg" }], is_error: true };
+        assert_eq!(
+            super::render(o),
+            serde_json::json!({"content": [
+                {"type": "text", "text": "hi"},
+                {"type": "image", "data": "aW1n", "mimeType": "image/jpeg"}
+            ], "isError": true})
+        );
     }
 }

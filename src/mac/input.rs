@@ -477,4 +477,31 @@ mod tests {
         assert_eq!(keycode_for_char('m'), Some((46, false)));
         assert!(parse_combo("hyper+x").is_err());
     }
+
+    #[test]
+    fn combo_aliases() {
+        assert_eq!(parse_combo("ctrl+alt+Delete").unwrap(), (117, CONTROL | OPTION));
+        assert_eq!(parse_combo("Command + Page_Down").unwrap(), (121, COMMAND));
+        assert_eq!(parse_combo("fn+f12").unwrap(), (111, FN));
+        assert_eq!(parse_combo("opt+esc").unwrap().0, 53);
+        assert_eq!(parse_combo("shift+Tab").unwrap(), (48, SHIFT));
+        assert_eq!(parse_combo("cmd+plus").unwrap(), (24, COMMAND));
+        assert!(parse_combo("").is_err());
+        assert!(parse_combo("+").is_err());
+        assert!(parse_combo("cmd+nope").is_err());
+        assert!(parse_combo("cmd+😀").is_err());
+    }
+
+    #[test]
+    fn chars_to_keycodes() {
+        assert_eq!(keycode_for_char('a'), Some((0, false)));
+        assert_eq!(keycode_for_char('A'), Some((0, true)));
+        assert_eq!(keycode_for_char('1'), Some((18, false)));
+        assert_eq!(keycode_for_char('!'), Some((18, true)));
+        assert_eq!(keycode_for_char('é'), None);
+        // Every ASCII letter, digit and US punctuation key has a code.
+        for c in ('a'..='z').chain('0'..='9').chain("-=[]\\;',./`".chars()) {
+            assert!(keycode_for_char(c).is_some_and(|(_, s)| !s), "{c:?}");
+        }
+    }
 }

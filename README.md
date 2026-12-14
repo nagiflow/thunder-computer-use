@@ -2,6 +2,13 @@
 
 # thunder-computer-use
 
+[![CI](https://github.com/nagiflow/thunder-computer-use/actions/workflows/ci.yml/badge.svg)](https://github.com/nagiflow/thunder-computer-use/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![Platform: macOS](https://img.shields.io/badge/platform-macOS-lightgrey.svg?logo=apple)](#install)
+[![Rust 1.88+](https://img.shields.io/badge/rust-1.88%2B-orange.svg?logo=rust)](https://www.rust-lang.org)
+[![MCP server](https://img.shields.io/badge/MCP-server-8A2BE2.svg)](https://modelcontextprotocol.io)
+[![GitHub stars](https://img.shields.io/github/stars/nagiflow/thunder-computer-use?style=social)](https://github.com/nagiflow/thunder-computer-use/stargazers)
+
 **Computer use for AI agents that runs 8× faster than ChatGPT's built-in one (up to 42× on file transfers), without ever touching your mouse, keyboard or focus.**
 
 thunder-cu is an MCP server written in Rust. It drives macOS apps and browser tabs in the background, so you can keep working in the same app, or the same browser window, while the agent works next to you. It's a drop-in replacement for Codex computer use and works with Claude Code, Codex CLI, Cursor, Claude Desktop and any other MCP client.
