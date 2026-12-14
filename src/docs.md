@@ -7,7 +7,7 @@ You control apps by running JavaScript in a persistent session. Variables surviv
 - `cua.listApps()` returns `[{name, bundleId, pid, active}]`. `cua.listWindows()` lists windows on screen.
 
 ## Observing
-- `app.getAXState()` prints the state of the app's focused window. The first call prints the full tree; later calls print a **diff**: `~` marks a changed line, `+` an added one, and removed IDs are summarized. Pass `{full: true}` to get the whole tree again.
+- `app.getAXState()` prints the state of the app's focused window. The first call prints the full tree; later calls print a **diff**: `~` marks a changed line, `+` an added one, and removed IDs are summarized. Pass `{full: true}` to get the whole tree again. It also returns the printed text, so `app.getAXState({full: true}).match(/…/)` works.
 - `app.getScreenshot()` attaches a JPEG of the window, even when other windows cover it. Its pixels are window points, so `[x, y]` coordinates read from it work directly with `click([x, y])`. With `{maxEdge: 800}` the image is smaller; divide its coordinates by the returned `scale`. Ask for screenshots only when the tree isn't enough (canvas, images, visual layout).
 - `app.getAXState({window: "Title text" | windowId})` switches to another window of the app; later reads and actions stay on it. Pass `{window: "focused"}` to go back. `app.windows()` lists them as `[{window_id, title, focused, main, minimized, bounds}]`.
 - Each tree line looks like `<id> <role> (<flags>) <title>, Description: …, Value: …`. Flags include disabled, selected, settable, expanded and collapsed. Use the IDs from the **latest** state.
@@ -40,5 +40,7 @@ Tabs are driven through the browser's DevTools protocol, **in the background**: 
 3. Prefer element IDs to coordinates, and `setValue` to typing.
 4. You work in the background. Don't activate or raise windows. The user's mouse and keyboard are never touched.
 5. If an action fails because the user is interacting with the app, wait, call `getAXState()`, then continue.
+
+`readFile("/abs/path.txt")` (or `require("fs").readFileSync`) returns a local file's text.
 
 `write(value)` (or `console.log`) adds text to the output. The value of the last expression is printed too.
