@@ -968,5 +968,39 @@ mod tests {
         assert_eq!(super::find_text(v, "one", Some("two "), None), Some(v.rfind("one").unwrap()));
         assert_eq!(super::find_text(v, "", Some("x"), None), None);
         assert_eq!(super::find_text(v, "zzz", None, None), None);
+        assert_eq!(super::find_text("ab", "b", Some("x"), None), None);
+        assert_eq!(super::find_text("ab", "a", None, Some("b")), Some(0));
+    }
+
+    #[test]
+    fn key_chars() {
+        assert_eq!(super::key_char(0).as_deref(), Some("a"));
+        assert_eq!(super::key_char(50).as_deref(), Some("`"));
+        assert_eq!(super::key_char(10), None, "unused slot");
+        assert_eq!(super::key_char(500), None);
+        // Inverse of the input module's table.
+        for c in ('a'..='z').chain('0'..='9') {
+            let (code, _) = crate::mac::input::keycode_for_char(c).unwrap();
+            assert_eq!(super::key_char(code), Some(c.to_string()));
+        }
+    }
+
+    #[test]
+    fn allowed_apps() {
+        use crate::mac::apps::AppInfo;
+        let app = |name: &str, id: &str| AppInfo {
+            name: name.into(),
+            bundle_id: Some(id.into()),
+            pid: 1,
+            active: false,
+            hidden: false,
+            path: None,
+        };
+        assert!(super::check_allowed(&app("TextEdit", "com.apple.TextEdit")).is_ok());
+        assert!(super::check_allowed(&app("thunder", "com.thunder.computer-use")).is_err());
+        if std::env::var_os("THUNDER_ALLOW_TERMINALS").is_none() {
+            let e = super::check_allowed(&app("Terminal", "com.apple.Terminal")).unwrap_err();
+            assert!(e.contains("THUNDER_ALLOW_TERMINALS"), "{e}");
+        }
     }
 }

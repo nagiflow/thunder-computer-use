@@ -533,5 +533,17 @@ mod tests {
     fn humanize() {
         assert_eq!(super::humanize_action("AXShowMenu"), "Show Menu");
         assert_eq!(super::humanize_action("AXRaise"), "Raise");
+        assert_eq!(super::humanize_action("Copy"), "Copy");
+        assert_eq!(super::humanize_action(""), "");
+    }
+
+    #[test]
+    fn generated_identifiers() {
+        assert!(super::looks_generated("_NS:123"));
+        assert!(super::looks_generated("NSView42"));
+        assert!(super::looks_generated("4F2A1C3B-1111-2222-3333-444455556666"));
+        assert!(!super::looks_generated("saveButton"));
+        assert!(!super::looks_generated("NSWindow"));
+        assert!(!super::looks_generated("a-b-c-d-e"));
     }
 }

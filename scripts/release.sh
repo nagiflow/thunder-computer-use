@@ -1,5 +1,5 @@
 #!/bin/sh
-# Build and publish a release from this Mac (no macOS CI runners).
+# Build and publish a release from this Mac (CI only tests; releases are built and signed here).
 #   scripts/release.sh            check, build and package into dist/
 #   scripts/release.sh --publish  ...then tag vX.Y.Z and upload to GitHub with gh
 set -eu
@@ -14,6 +14,7 @@ fi
 cargo fmt --check
 cargo clippy --all-targets -- -D warnings
 cargo test -q
+node --test tests/*.test.mjs
 
 rustup target add aarch64-apple-darwin x86_64-apple-darwin >/dev/null
 cargo build --release --target aarch64-apple-darwin

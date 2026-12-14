@@ -103,7 +103,7 @@ fn sockets() -> Vec<std::path::PathBuf> {
                 .collect()
         })
         .unwrap_or_default();
-    v.sort_by(|a, b| b.0.cmp(&a.0));
+    v.sort_by_key(|x| std::cmp::Reverse(x.0));
     v.into_iter().map(|x| x.1).collect()
 }
 
@@ -790,5 +790,57 @@ mod tests {
         assert_eq!(super::cdp_key("a").unwrap().1, "KeyA");
         assert_eq!(super::cdp_key("F5").unwrap().2, 116);
         assert!(super::cdp_key("nope").is_err());
+        assert_eq!(super::cdp_key("esc").unwrap(), ("Escape".into(), "Escape".into(), 27, None));
+        assert_eq!(super::cdp_key("Page_Down").unwrap().0, "PageDown");
+        assert_eq!(super::cdp_key("space").unwrap().3.as_deref(), Some(" "));
+        assert_eq!(super::cdp_key("7").unwrap().1, "Digit7");
+        assert_eq!(super::cdp_key("/").unwrap(), ("/".into(), String::new(), 0, Some("/".into())));
+        assert!(super::cdp_key("F13").is_err());
+        assert!(super::cdp_key("").is_err());
+    }
+    #[test]
+    fn b64_decode_edges() {
+        assert_eq!(super::base64_decode("Zm9v\nYmFy").unwrap(), b"foobar");
+        assert_eq!(super::base64_decode("Zg").unwrap(), b"f", "padding is optional");
+        assert!(super::base64_decode("Zm9v!").is_none());
+    }
+    #[test]
+    fn filename_edges() {
+        assert_eq!(super::safe_filename("C:\\Users\\me\\report.pdf"), "report.pdf");
+        assert_eq!(super::safe_filename("a\u{0}b\n.txt"), "ab.txt");
+        assert_eq!(super::safe_filename("../"), "");
+        assert_eq!(super::safe_filename(&"x".repeat(300)).len(), 200);
+        let d = std::env::temp_dir().join(format!("thunder-unique2-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        for f in ["README", "README (2)", ".env"] {
+            std::fs::write(d.join(f), b"1").unwrap();
+        }
+        assert_eq!(super::unique_path(&d, "README"), d.join("README (3)"));
+        assert_eq!(super::unique_path(&d, ".env"), d.join(".env (2)"));
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+    #[test]
+    fn dialog_errors() {
+        use serde_json::json;
+        assert_eq!(super::dialog_result(1, Err("dialog-opened:{}".into())).unwrap(), json!(null));
+        assert_eq!(super::dialog_result(1, Ok(json!(5))).unwrap(), json!(5));
+        assert_eq!(super::dialog_result(1, Err("other".into())).unwrap_err(), "other");
+        let e =
+            super::dialog_result(9, Err(r#"dialog-blocked:{"type":"prompt","message":"Name?","defaultPrompt":"Ann"}"#.into())).unwrap_err();
+        assert!(e.starts_with(super::DIALOG_OPEN), "{e}");
+        assert!(e.contains("prompt dialog is open on tab 9: \"Name?\" (default: \"Ann\")"), "{e}");
+        assert!(e.contains("tab.handleDialog(true, \"reply\")"), "{e}");
+        let e = super::dialog_result(1, Err("dialog-blocked:{\"type\":\"confirm\",\"message\":\"Sure?\"}".into())).unwrap_err();
+        assert!(e.contains("tab.handleDialog(true) to accept"), "{e}");
+        let e = super::dialog_result(1, Err("dialog-blocked:garbage".into())).unwrap_err();
+        assert!(e.contains("alert dialog") && e.contains("tab.handleDialog() to dismiss"), "{e}");
+    }
+    #[test]
+    fn misc_helpers() {
+        assert_eq!(super::strip_error("Error: boom"), "boom");
+        assert_eq!(super::strip_error("TypeError: x"), "TypeError: x");
+        let (src, v) = super::page_js();
+        assert_eq!(v.len(), 16);
+        assert!(!src.contains("__THUNDER_V__") && src.contains(v.as_str()));
     }
 }

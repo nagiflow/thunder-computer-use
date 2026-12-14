@@ -423,3 +423,49 @@ pub fn dlsym(lib: Option<&str>, name: &str) -> *mut c_void {
 }
 
 pub const SKYLIGHT: &str = "/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rects() {
+        let r = CGRect { origin: CGPoint { x: 10.0, y: 20.0 }, size: CGSize { width: 100.0, height: 50.0 } };
+        assert!(r.contains(CGPoint { x: 10.0, y: 20.0 }));
+        assert!(!r.contains(CGPoint { x: 110.0, y: 30.0 }), "right edge is exclusive");
+        assert_eq!(r.center(), CGPoint { x: 60.0, y: 45.0 });
+        let o = CGRect { origin: CGPoint { x: 100.0, y: 0.0 }, size: CGSize { width: 50.0, height: 30.0 } };
+        assert_eq!(r.intersection(&o), Some(CGRect { origin: CGPoint { x: 100.0, y: 20.0 }, size: CGSize { width: 10.0, height: 10.0 } }));
+        let touching = CGRect { origin: CGPoint { x: 110.0, y: 20.0 }, ..o };
+        assert_eq!(r.intersection(&touching), None);
+    }
+
+    #[test]
+    fn core_foundation_roundtrips() {
+        for s in ["", "plain", "ünïcødé 名前 😀", &"long".repeat(1000)] {
+            assert_eq!(string_of(cfstr(s).ptr()).as_deref(), Some(s));
+        }
+        assert_eq!(i64_of(cfnum(-42).ptr()), Some(-42));
+        assert_eq!(i64_of(cfnum(i64::MAX).ptr()), Some(i64::MAX));
+        assert_eq!(string_of(cfnum(1).ptr()), None, "type-checked");
+        assert_eq!(i64_of(cfstr("1").ptr()), None);
+        let (a, b) = (cfstr("a"), cfnum(2));
+        let arr = cfarray(&[a.ptr(), b.ptr()]);
+        let items = array_items(arr.ptr());
+        assert_eq!(items.len(), 2);
+        assert_eq!(string_of(items[0].ptr()).as_deref(), Some("a"));
+        assert!(array_items(cfstr("x").ptr()).is_empty());
+        let (k1, k2) = (cfstr("one"), cfstr("two"));
+        let d = cfdict(&[(k1.ptr(), b.ptr()), (k2.ptr(), a.ptr())]);
+        assert_eq!(i64_of(dict_get(d.ptr(), "one")), Some(2));
+        assert_eq!(string_of(dict_get(d.ptr(), "two")).as_deref(), Some("a"));
+        assert!(dict_get(d.ptr(), "three").is_null());
+        assert_eq!(dict_entries(d.ptr()).len(), 2);
+        let p = CGPoint { x: 1.5, y: -2.0 };
+        assert_eq!(point_of(ax_point(p).ptr()), Some(p));
+        assert_eq!(point_of(cfnum(1).ptr()), None);
+        assert_eq!(cfstr("same"), cfstr("same"), "Obj equality is CFEqual");
+        assert!(!dlsym(None, "CFRetain").is_null());
+        assert!(dlsym(None, "thunder_no_such_symbol").is_null());
+    }
+}

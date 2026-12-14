@@ -381,4 +381,84 @@ mod tests {
         assert_eq!(node.line_body(), "text field (settable) Address, Value: example.com, Placeholder: Search, URL: example.com/a/b");
         assert_eq!(shorten_url("https://www.instagram.com/"), "instagram.com");
     }
+
+    #[test]
+    fn shorten_url_keeps_paths() {
+        assert_eq!(shorten_url("http://example.com/a/"), "example.com/a/");
+        assert_eq!(shorten_url("example.com"), "example.com");
+        assert_eq!(shorten_url("file:///tmp/x"), "/tmp/x");
+    }
+
+    #[test]
+    fn clip_escapes_and_caps() {
+        assert_eq!(clip("  a\nb\r\tc  "), "a\\nb c");
+        let long = "é".repeat(MAX_TEXT + 5);
+        let c = clip(&long);
+        assert_eq!(c.chars().count(), MAX_TEXT + 1);
+        assert!(c.ends_with('…'));
+        assert_eq!(clip(&"x".repeat(MAX_TEXT)), "x".repeat(MAX_TEXT));
+    }
+
+    #[test]
+    fn line_body_skips_repeats() {
+        let mut b = n(1, "AXButton", "button", "OK", vec![]);
+        b.description = "OK".into();
+        b.value = Some("OK".into());
+        assert_eq!(b.line_body(), "button OK");
+        let mut t = n(1, "AXStaticText", "text", "", vec![]);
+        t.value = Some("hello".into());
+        t.identifier = Some("greeting".into());
+        t.actions = vec!["Show Menu".into(), "Raise".into()];
+        assert_eq!(t.line_body(), "text Value: hello, ID: greeting, Secondary Actions: Show Menu, Raise");
+        let mut e = n(1, "AXTextField", "text field", "", vec![]);
+        e.value = Some(String::new());
+        assert_eq!(e.line_body(), "text field");
+        assert_eq!(Line { id: 7, depth: 2, body: "x".into() }.text(), "\t\t7 x");
+    }
+
+    #[test]
+    fn prune_rules() {
+        // A text child repeating its parent's label is dropped.
+        let b = n(1, "AXWindow", "w", "W", vec![n(2, "AXButton", "button", "Go", vec![n(3, "AXStaticText", "text", "Go", vec![])])]);
+        assert!(b.prune_root().children[0].children.is_empty());
+        // Unlabelled images go; labelled ones stay.
+        let mut img = n(2, "AXImage", "image", "", vec![]);
+        assert!(img.clone().prune().is_empty());
+        img.description = "logo".into();
+        assert_eq!(img.prune().len(), 1);
+        // A group with an identifier or actions keeps its place.
+        let mut g = n(2, "AXGroup", "group", "", vec![n(3, "AXButton", "button", "X", vec![])]);
+        g.identifier = Some("toolbar".into());
+        assert_eq!(g.clone().prune()[0].raw_role, "AXGroup");
+        g.identifier = None;
+        assert_eq!(g.prune()[0].raw_role, "AXButton", "plain wrapper is flattened");
+        // The root itself is never pruned.
+        assert_eq!(n(1, "AXGroup", "group", "", vec![]).prune_root().raw_role, "AXGroup");
+    }
+
+    #[test]
+    fn render_handles_duplicates_and_forgets_removed() {
+        let mut ids = IdMap::default();
+        let t = n(1, "AXWindow", "w", "W", vec![n(2, "AXButton", "button", "A", vec![]), n(2, "AXButton", "button", "A", vec![])]);
+        let lines = ids.render(&t);
+        assert_eq!(lines.iter().map(|l| l.id).collect::<Vec<_>>(), vec![0, 1, 2], "same handle twice gets distinct IDs");
+        assert_eq!(ids.find(&2), Some(1));
+        assert_eq!(ids.handles.get(&1), Some(&2));
+        ids.render(&n(1, "AXWindow", "w", "W", vec![]));
+        assert_eq!(ids.find(&2), None, "removed element's ID is forgotten");
+        let none: Node<u32> = Node { role: "x".into(), ..Default::default() };
+        let l = IdMap::default().render(&none);
+        assert_eq!(l[0].id, 0);
+    }
+
+    #[test]
+    fn render_full_and_diff_moves() {
+        let lines = vec![Line { id: 0, depth: 0, body: "a".into() }, Line { id: 1, depth: 1, body: "b".into() }];
+        assert_eq!(render_full("H", &lines, "F"), "H\n0 a\n\t1 b\nF");
+        let moved = vec![Line { id: 0, depth: 0, body: "a".into() }, Line { id: 1, depth: 0, body: "b".into() }];
+        assert_eq!(diff(&lines, &moved).unwrap(), "~ 1 b\n");
+        assert_eq!(diff(&lines, &[]).unwrap(), "Removed element IDs: 0-1\n");
+        assert_eq!(ranges(&[]), "");
+        assert_eq!(ranges(&[4]), "4");
+    }
 }

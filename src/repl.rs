@@ -649,4 +649,107 @@ mod tests {
         );
         assert_eq!(t("const 名 = 1"), "var   名 = 1");
     }
+
+    use super::{Item, Output, Repl};
+    use serde_json::json;
+
+    fn texts(o: &Output) -> Vec<&str> {
+        o.items.iter().filter_map(|i| if let Item::Text(t) = i { Some(t.as_str()) } else { None }).collect()
+    }
+
+    /// A session past its one-time docs message.
+    fn repl() -> Repl {
+        let mut r = Repl::new(Default::default());
+        let first = r.run("1");
+        assert_eq!(texts(&first), vec![super::DOCS, "1"], "docs come once, first");
+        r
+    }
+
+    #[test]
+    fn session_values_and_output() {
+        let mut r = repl();
+        assert_eq!(texts(&r.run("1 + 1")), vec!["2"]);
+        assert_eq!(texts(&r.run("'hi'")), vec!["hi"]);
+        assert_eq!(texts(&r.run("({a: [1, null]})")), vec![r#"{"a":[1,null]}"#]);
+        assert!(texts(&r.run("undefined")).is_empty());
+        assert_eq!(texts(&r.run("console.log('a', {b: 1}); write(2); 3")), vec!["a {\n  \"b\": 1\n}", "2", "3"]);
+        assert_eq!(texts(&r.run("await Promise.resolve(6)")), vec!["6"]);
+    }
+
+    #[test]
+    fn session_state_persists_and_redeclares() {
+        let mut r = repl();
+        r.run("const x = 41; function inc(v) { return v + 1 }");
+        assert_eq!(texts(&r.run("inc(x)")), vec!["42"]);
+        let o = r.run("const x = 'again'; x");
+        assert!(!o.is_error, "{:?}", texts(&o));
+        assert_eq!(texts(&o), vec!["again"]);
+        r.reset();
+        let o = r.run("typeof x");
+        assert_eq!(texts(&o), vec!["undefined"], "reset drops bindings");
+    }
+
+    #[test]
+    fn session_errors() {
+        let mut r = repl();
+        let o = r.run("throw new Error('boom')");
+        assert!(o.is_error);
+        assert!(texts(&o)[0].starts_with("Error: boom"), "{:?}", texts(&o));
+        let o = r.run("throw 'plain'");
+        assert!(o.is_error && texts(&o) == vec!["Error: plain"]);
+        let o = r.run("cua.getApp('x').click('nope')");
+        assert!(o.is_error);
+        let o = r.run("new App()");
+        assert!(o.is_error, "App is not a global");
+        let o = r.run("await new Promise(() => {})");
+        assert!(o.is_error && texts(&o)[0].contains("never resolve"), "{:?}", texts(&o));
+        let o = r.run("syntax error here");
+        assert!(o.is_error);
+        assert_eq!(texts(&r.run("'still alive'")), vec!["still alive"]);
+    }
+
+    #[test]
+    fn output_is_capped() {
+        let mut r = repl();
+        let o = r.run("'x'.repeat(150000)");
+        let t = texts(&o)[0];
+        assert!(t.starts_with(&"x".repeat(100_000)) && t.contains("[output truncated: 100000 of 150000"), "{}", &t[t.len() - 120..]);
+        let mut items = vec![Item::Text("é".repeat(60_000)), Item::Text("y".repeat(10))];
+        super::cap_output(&mut items);
+        let Item::Text(a) = &items[0] else { panic!() };
+        assert!(a.contains("truncated"));
+        let Item::Text(b) = &items[1] else { panic!() };
+        assert!(b.contains("truncated: 0 of 10"), "{b}");
+    }
+
+    #[test]
+    fn argument_helpers() {
+        use crate::mac::desktop::Point;
+        use crate::mac::input::{COMMAND, SHIFT};
+        assert!(matches!(super::point(&json!({"element": 3})), Ok(Point::Element(3))));
+        assert!(matches!(super::point(&json!({"x": 1, "y": 2.5})), Ok(Point::Coord(x, y)) if x == 1.0 && y == 2.5));
+        assert!(super::point(&json!({"element": 1u64 << 40})).err().unwrap().contains("out of range"));
+        assert!(super::point(&json!({"x": 1})).is_err());
+        assert_eq!(super::modifiers(None).unwrap(), 0);
+        assert_eq!(super::modifiers(Some("")).unwrap(), 0);
+        assert_eq!(super::modifiers(Some("cmd+shift")).unwrap(), COMMAND | SHIFT);
+        assert!(super::modifiers(Some("hyper")).is_err());
+        assert_eq!(super::pid(&json!({"pid": 7})).unwrap(), 7);
+        assert!(super::pid(&json!({})).is_err());
+        assert_eq!(super::s(&json!({"k": "v"}), "k"), "v");
+        assert_eq!(super::s(&json!({}), "k"), "");
+    }
+
+    #[test]
+    fn top_level_vars_edge_cases() {
+        // Same length, so error columns still line up.
+        for src in ["const a=1", "let\n[a]=b", "x; const{a}=o", "`${`${1}`}` ; let z"] {
+            assert_eq!(t(src).len(), src.len(), "{src}");
+        }
+        assert_eq!(t("let\n[a]=b"), "var\n[a]=b");
+        assert_eq!(t("if (x) { let y }"), "if (x) { let y }");
+        assert_eq!(t("constant = 1; letx = 2"), "constant = 1; letx = 2");
+        assert_eq!(t("a = \"let b\"; const c"), "a = \"let b\"; var   c");
+        assert_eq!(t("x = 4 / 2; const y = 1 / 2"), "x = 4 / 2; var   y = 1 / 2");
+    }
 }
