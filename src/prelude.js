@@ -79,6 +79,7 @@
     setFiles(id, paths) { return call("tab.setFiles", { tab: this.id, id, paths: [].concat(paths).map(String) }); }
     download(target, opts = {}) { return call("tab.download", { tab: this.id, target, timeoutMs: opts.timeoutMs ?? 60000, dir: opts.dir ?? null }); }
     waitForDownload(opts = {}) { return call("tab.waitDownload", { tab: this.id, timeoutMs: opts.timeoutMs ?? 30000 }); }
+    handleDialog(accept = true, promptText) { call("tab.dialog", { tab: this.id, accept: !!accept, text: promptText == null ? null : String(promptText) }); }
     show() { call("tab.show", { tab: this.id }); }
     cdp(method, params = {}) { return call("tab.cdp", { tab: this.id, method: String(method), params }); }
     close() { call("tab.close", { tab: this.id }); }
