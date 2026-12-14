@@ -53,7 +53,10 @@ fn dialog_result(tab: i64, r: Result<J>) -> Result<J> {
                 _ => "tab.handleDialog() to dismiss it",
             };
             let default = d["defaultPrompt"].as_str().filter(|s| !s.is_empty()).map(|p| format!(" (default: {p:?})")).unwrap_or_default();
-            Err(format!("{DIALOG_OPEN}{kind} dialog is open on tab {tab}: {:?}{default}. The page is paused until it is answered: use {answer}.", d["message"].as_str().unwrap_or("")))
+            Err(format!(
+                "{DIALOG_OPEN}{kind} dialog is open on tab {tab}: {:?}{default}. The page is paused until it is answered: use {answer}.",
+                d["message"].as_str().unwrap_or("")
+            ))
         }
         r => r,
     }
@@ -471,7 +474,8 @@ impl Browser {
         if let Some(t) = prompt_text {
             p["promptText"] = J::String(t.into());
         }
-        self.cdp(tab, "Page.handleJavaScriptDialog", p).map_err(|e| if e.contains("No dialog") { format!("No dialog is open on tab {tab}.") } else { e })?;
+        self.cdp(tab, "Page.handleJavaScriptDialog", p)
+            .map_err(|e| if e.contains("No dialog") { format!("No dialog is open on tab {tab}.") } else { e })?;
         self.acted(tab);
         Ok(())
     }
