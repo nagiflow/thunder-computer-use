@@ -114,7 +114,8 @@ impl Repl {
             }
         });
         let mut items = std::mem::take(&mut self.shared.borrow_mut().out);
-        if let Some(t) = tail {
+        // A trailing `tab.getState()` returns the text it already printed; don't print it twice.
+        if let Some(t) = tail.filter(|t| !matches!(items.last(), Some(Item::Text(l)) if l == t)) {
             items.push(Item::Text(t));
         }
         cap_output(&mut items);
@@ -321,6 +322,7 @@ fn dispatch(sh: &mut Shared, method: &str, a: &J) -> Result<J, String> {
             sh.out.push(Item::Text(s(a, "text").to_string()));
             Ok(J::Null)
         }
+        "readFile" => std::fs::read_to_string(s(a, "path")).map(J::String).map_err(|e| format!("readFile {}: {e}", s(a, "path"))),
         "help" => {
             sh.out.push(Item::Text(DOCS.to_string()));
             Ok(J::Null)
@@ -367,11 +369,9 @@ fn dispatch(sh: &mut Shared, method: &str, a: &J) -> Result<J, String> {
             }
             let text = d.state(pid, StateOpts { full: a.get("full").and_then(J::as_bool).unwrap_or(false) || window.is_some() })?;
             if a.get("emit").and_then(J::as_bool).unwrap_or(true) {
-                sh.out.push(Item::Text(text));
-                Ok(J::Null)
-            } else {
-                Ok(J::String(text))
+                sh.out.push(Item::Text(text.clone()));
             }
+            Ok(J::String(text))
         }
         "screenshot" => {
             let pid = pid(a)?;
@@ -538,11 +538,9 @@ fn dispatch_tab(sh: &mut Shared, m: &str, a: &J) -> Result<J, String> {
         "state" => {
             let t = b.state(tab()?, a.get("full").and_then(J::as_bool).unwrap_or(false))?;
             if a.get("emit").and_then(J::as_bool).unwrap_or(true) {
-                sh.out.push(Item::Text(t));
-                Ok(J::Null)
-            } else {
-                Ok(J::String(t))
+                sh.out.push(Item::Text(t.clone()));
             }
+            Ok(J::String(t))
         }
         "click" => {
             let mods = modifiers(a.get("key").and_then(J::as_str))?;
@@ -674,6 +672,20 @@ mod tests {
         assert!(texts(&r.run("undefined")).is_empty());
         assert_eq!(texts(&r.run("console.log('a', {b: 1}); write(2); 3")), vec!["a {\n  \"b\": 1\n}", "2", "3"]);
         assert_eq!(texts(&r.run("await Promise.resolve(6)")), vec!["6"]);
+    }
+
+    #[test]
+    fn read_file_and_require_fs() {
+        let mut r = repl();
+        let p = std::env::temp_dir().join("thunder_readfile_test.txt");
+        std::fs::write(&p, "héllo").unwrap();
+        let p = p.display();
+        assert_eq!(texts(&r.run(&format!("readFile('{p}')"))), vec!["héllo"]);
+        assert_eq!(texts(&r.run(&format!("require('fs').readFileSync('{p}', 'utf8')"))), vec!["héllo"]);
+        assert!(r.run("readFile('/nonexistent/x')").is_error);
+        assert!(r.run("require('child_process')").is_error);
+        // A trailing value equal to the last printed text is not printed twice.
+        assert_eq!(texts(&r.run("write('x'); 'x'")), vec!["x"]);
     }
 
     #[test]

@@ -18,8 +18,7 @@
       this.bundleId = info.bundleId;
     }
     getAXState(opts = {}) {
-      const text = call("state", { pid: this.pid, full: !!(opts.full || opts.disableDiffing), emit: opts.emit !== false, window: opts.window ?? null });
-      return opts.emit === false ? text : undefined;
+      return call("state", { pid: this.pid, full: !!(opts.full || opts.disableDiffing), emit: opts.emit !== false, window: opts.window ?? null });
     }
     getScreenshot(opts = {}) {
       return call("screenshot", { pid: this.pid, maxEdge: opts.maxEdge ?? null });
@@ -52,8 +51,7 @@
       this.url = info.url;
     }
     getState(opts = {}) {
-      const text = call("tab.state", { tab: this.id, full: !!(opts.full || opts.disableDiffing), emit: opts.emit !== false });
-      return opts.emit === false ? text : undefined;
+      return call("tab.state", { tab: this.id, full: !!(opts.full || opts.disableDiffing), emit: opts.emit !== false });
     }
     getAXState(opts) { return this.getState(opts); }
     click(t, opts = {}) {
@@ -107,6 +105,12 @@
   globalThis.write = (...v) => call("write", { text: v.map(fmt).join(" ") });
   globalThis.console = { log: globalThis.write, info: globalThis.write, warn: globalThis.write, error: globalThis.write };
   globalThis.nodeRepl = { write: globalThis.write };
+  globalThis.readFile = (path) => call("readFile", { path: String(path) });
+  // ponytail: agents reach for Node's fs; only the read path is shimmed.
+  globalThis.require = (m) => {
+    if (m === "fs" || m === "node:fs") return { readFileSync: (p) => readFile(p) };
+    throw new Error(`require("${m}") is not available; use readFile(path) for local files`);
+  };
   globalThis.sleep = (ms) => call("sleep", { ms: Number(ms) });
   globalThis.setTimeout = (fn, ms) => { sleep(ms); fn(); return 0; };
 })();
