@@ -119,6 +119,15 @@ async function handle(method, p) {
       await addToAgentGroup(tab.id);
       return tabInfo(await chrome.tabs.get(tab.id));
     }
+    case "navigate": {
+      // For tabs the debugger can't attach to (chrome:// pages, the new tab page).
+      await chrome.tabs.update(p.tabId, { url: p.url });
+      for (const end = Date.now() + 15_000; Date.now() < end; await sleep(100)) {
+        const t = await chrome.tabs.get(p.tabId);
+        if (t.status === "complete" && !t.pendingUrl) break;
+      }
+      return null;
+    }
     case "closeTab":
       attached.delete(p.tabId);
       await chrome.tabs.remove(p.tabId);

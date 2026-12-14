@@ -347,8 +347,19 @@
       const sh = cursorHost.attachShadow({ mode: "closed" });
       // The bolt cursor (assets/mark.svg); tip at (8, 2.7) in this 34 px box.
       const b = "M15 5 L15 43 L23 36 L17.5 59 L38 33.5 L29.5 33.5 L40 29 Z";
-      sh.innerHTML = `<svg width="34" height="34" viewBox="0 0 64 64" style="position:fixed;left:0;top:0;transition:transform .16s ease-out,opacity .25s"><path d="${b}" fill="#7A5CFF" transform="translate(-3.4 2.2)"/><path d="${b}" fill="#2BE8FF" transform="translate(3.4 -1.4)"/><path d="${b}" fill="#F6F4FF" stroke="#0B0A14" stroke-width="2.2" stroke-linejoin="round"/></svg>`;
-      cursorEl = sh.firstChild;
+      // Built with DOM calls, not innerHTML: Trusted Types pages (Google) reject string HTML.
+      const svg = (tag, attrs) => {
+        const e = document.createElementNS("http://www.w3.org/2000/svg", tag);
+        for (const k in attrs) e.setAttribute(k, attrs[k]);
+        return e;
+      };
+      cursorEl = svg("svg", { width: 34, height: 34, viewBox: "0 0 64 64", style: "position:fixed;left:0;top:0;transition:transform .16s ease-out,opacity .25s" });
+      cursorEl.append(
+        svg("path", { d: b, fill: "#7A5CFF", transform: "translate(-3.4 2.2)" }),
+        svg("path", { d: b, fill: "#2BE8FF", transform: "translate(3.4 -1.4)" }),
+        svg("path", { d: b, fill: "#F6F4FF", stroke: "#0B0A14", "stroke-width": 2.2, "stroke-linejoin": "round" }),
+      );
+      sh.appendChild(cursorEl);
       document.documentElement.appendChild(cursorHost);
     }
     cursorEl.style.opacity = "1";

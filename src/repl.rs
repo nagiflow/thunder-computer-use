@@ -89,6 +89,7 @@ impl Repl {
         self.shared.borrow_mut().out.clear();
         let mut is_error = false;
         let mut tail = None;
+        let code = top_level_vars(code);
         self.ctx.with(|ctx| {
             let result = ctx.eval_promise(code).and_then(|p| p.finish::<Value>());
             match result {
@@ -151,6 +152,100 @@ fn cap_output(items: &mut [Item]) {
             left = left.saturating_sub(t.len());
         }
     }
+}
+
+/// Top-level `let`/`const` make permanent global bindings in this persistent session,
+/// so declaring the same name in a later call fails ("redeclaration of 'tab'"). Turn
+/// them into `var`, which may be redeclared, as a REPL does. Same length, so error
+/// columns still match. ponytail: regex literals are detected by the previous token,
+/// which misreads the rare `return /re/`; a real tokenizer fixes that if it bites.
+fn top_level_vars(code: &str) -> String {
+    let b = code.as_bytes();
+    let mut out = b.to_vec();
+    let (mut i, mut depth, mut prev) = (0, 0usize, b';');
+    let mut tmpl: Vec<usize> = Vec::new(); // depth at which each open `${` returns into its template
+    let ident = |c: u8| c.is_ascii_alphanumeric() || c == b'_' || c == b'$' || c >= 0x80;
+    while i < b.len() {
+        let c = b[i];
+        let close_tmpl = c == b'}' && tmpl.last() == Some(&depth);
+        if c == b'`' || close_tmpl {
+            if close_tmpl {
+                tmpl.pop();
+            }
+            i += 1;
+            while i < b.len() {
+                match b[i] {
+                    b'\\' => i += 2,
+                    b'`' => {
+                        i += 1;
+                        break;
+                    }
+                    b'$' if b.get(i + 1) == Some(&b'{') => {
+                        tmpl.push(depth);
+                        i += 2;
+                        break;
+                    }
+                    _ => i += 1,
+                }
+            }
+            prev = b'`';
+        } else if c == b'\'' || c == b'"' {
+            i += 1;
+            while i < b.len() && b[i] != c && b[i] != b'\n' {
+                i += if b[i] == b'\\' { 2 } else { 1 };
+            }
+            i += 1;
+            prev = c;
+        } else if c == b'/' && b.get(i + 1) == Some(&b'/') {
+            while i < b.len() && b[i] != b'\n' {
+                i += 1;
+            }
+        } else if c == b'/' && b.get(i + 1) == Some(&b'*') {
+            i = code[i + 2..].find("*/").map_or(b.len(), |e| i + 2 + e + 2);
+        } else if c == b'/' && b"(,=:[!&|?{};+-*%<>~^".contains(&prev) {
+            let mut class = false;
+            i += 1;
+            while i < b.len() && b[i] != b'\n' {
+                match b[i] {
+                    b'\\' => i += 1,
+                    b'[' => class = true,
+                    b']' => class = false,
+                    b'/' if !class => break,
+                    _ => {}
+                }
+                i += 1;
+            }
+            i += 1;
+            prev = b'/';
+        } else if ident(c) {
+            let start = i;
+            while i < b.len() && ident(b[i]) {
+                i += 1;
+            }
+            let word = &b[start..i];
+            let next = b.get(i).copied().unwrap_or(b' ');
+            if depth == 0
+                && prev != b'.'
+                && (word == b"let" || word == b"const")
+                && (next.is_ascii_whitespace() || next == b'{' || next == b'[')
+            {
+                out[start..start + 3].copy_from_slice(b"var");
+                out[start + 3..i].fill(b' ');
+            }
+            prev = b'a';
+        } else {
+            match c {
+                b'(' | b'[' | b'{' => depth += 1,
+                b')' | b']' | b'}' => depth = depth.saturating_sub(1),
+                _ => {}
+            }
+            if !c.is_ascii_whitespace() {
+                prev = c;
+            }
+            i += 1;
+        }
+    }
+    String::from_utf8(out).unwrap_or_else(|_| code.to_string())
 }
 
 fn describe_error(ctx: &Ctx<'_>, e: rquickjs::Error) -> String {
@@ -526,5 +621,23 @@ fn dispatch_tab(sh: &mut Shared, m: &str, a: &J) -> Result<J, String> {
         "show" => b.show(tab()?).map(|_| J::Null),
         "close" => b.close(tab()?).map(|_| J::Null),
         m => Err(format!("unknown tab method {m}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::top_level_vars as t;
+
+    #[test]
+    fn top_level_let_const_become_var() {
+        assert_eq!(t("const tab = cua.getTab(1); let {a, b} = x"), "var   tab = cua.getTab(1); var {a, b} = x");
+        assert_eq!(t("for (let i of xs) { const y = i }"), "for (let i of xs) { const y = i }");
+        assert_eq!(t("f(() => { let a = 1 }); let b"), "f(() => { let a = 1 }); var b");
+        assert_eq!(t("'const x'; `a ${ {b:1}.b } const c`; const d"), "'const x'; `a ${ {b:1}.b } const c`; var   d");
+        assert_eq!(
+            t("// let a\n/* const b */ x = /[/]let c/; letter = constant; o.let"),
+            "// let a\n/* const b */ x = /[/]let c/; letter = constant; o.let"
+        );
+        assert_eq!(t("const 名 = 1"), "var   名 = 1");
     }
 }

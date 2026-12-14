@@ -455,7 +455,20 @@ impl Browser {
             format!("https://{url}")
         };
         let old = self.eval(tab, "__thunder.state()").ok().and_then(|s| s["doc"].as_str().map(str::to_string));
-        let r = self.cdp(tab, "Page.navigate", json!({"url": url}))?;
+        let r = match self.cdp(tab, "Page.navigate", json!({"url": url})) {
+            // The debugger can't attach to browser pages (chrome://, new tab): load the URL with the tabs API.
+            Err(e) if e.contains("Cannot access") || e.contains("Cannot attach") => {
+                self.call("navigate", json!({"tabId": tab, "url": url})).map_err(|e| {
+                    if e.contains("unknown method") {
+                        "This tab shows a browser page the extension can't control. Reload the Thunder extension at chrome://extensions to enable navigating away from it, or use cua.createTab(url).".into()
+                    } else {
+                        e
+                    }
+                })?;
+                json!({})
+            }
+            r => r?,
+        };
         if let Some(e) = r.get("errorText").and_then(J::as_str) {
             return Err(format!("Navigation failed: {e}"));
         }
