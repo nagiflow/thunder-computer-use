@@ -10,6 +10,10 @@ let port = null;
 const attached = new Set();
 const attaching = new Map(); // tabId -> in-flight attach promise
 let lastUse = 0;
+// Open JavaScript dialogs (alert/confirm/prompt/beforeunload) per tab. The page is
+// paused while one is open, so commands would hang until it is answered.
+const dialogs = new Map();
+const dialogWaiters = new Map(); // tabId -> Set of resolve functions
 let agentGroup = null;
 
 function connect() {
@@ -49,12 +53,29 @@ function ensureAttached(tabId) {
         attached.add(tabId);
         // Background tabs otherwise behave as unfocused (no focus events, throttled input).
         await chrome.debugger.sendCommand({ tabId }, "Emulation.setFocusEmulationEnabled", { enabled: true });
+        // Page events report dialogs.
+        await chrome.debugger.sendCommand({ tabId }, "Page.enable");
       } finally {
         attaching.delete(tabId);
       }
     })());
   }
   return attaching.get(tabId);
+}
+
+// Send a command, but return early if it opens a dialog (it would block until answered)
+// and refuse commands while one is open. The host turns these errors into dialog state.
+function send(tabId, method, params) {
+  const d = dialogs.get(tabId);
+  if (d && method !== "Page.handleJavaScriptDialog") return Promise.reject(new Error("dialog-blocked:" + JSON.stringify(d)));
+  if (method === "Page.handleJavaScriptDialog") return chrome.debugger.sendCommand({ tabId }, method, params);
+  let done;
+  const opened = new Promise((_, reject) => {
+    done = (d) => reject(new Error("dialog-opened:" + JSON.stringify(d)));
+    if (!dialogWaiters.has(tabId)) dialogWaiters.set(tabId, new Set());
+    dialogWaiters.get(tabId).add(done);
+  });
+  return Promise.race([chrome.debugger.sendCommand({ tabId }, method, params), opened]).finally(() => dialogWaiters.get(tabId)?.delete(done));
 }
 
 async function detachAll() {
@@ -111,13 +132,13 @@ async function handle(method, p) {
     case "cdp":
       await ensureAttached(p.tabId);
       try {
-        return await chrome.debugger.sendCommand({ tabId: p.tabId }, p.method, p.params || {});
+        return await send(p.tabId, p.method, p.params || {});
       } catch (e) {
         // Re-attach once if the debugger was detached under us (navigation to a new process, user cancel).
         if (String(e?.message || e).includes("not attached")) {
           attached.delete(p.tabId);
           await ensureAttached(p.tabId);
-          return await chrome.debugger.sendCommand({ tabId: p.tabId }, p.method, p.params || {});
+          return await send(p.tabId, p.method, p.params || {});
         }
         throw e;
       }
@@ -125,7 +146,7 @@ async function handle(method, p) {
       // Several commands in one native-messaging round trip, in order.
       await ensureAttached(p.tabId);
       const out = [];
-      for (const c of p.commands || []) out.push(await chrome.debugger.sendCommand({ tabId: p.tabId }, c.method, c.params || {}));
+      for (const c of p.commands || []) out.push(await send(p.tabId, c.method, c.params || {}));
       return out;
     }
     case "download": {
@@ -161,8 +182,17 @@ async function handle(method, p) {
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-chrome.debugger.onDetach.addListener(({ tabId }) => attached.delete(tabId));
-chrome.tabs.onRemoved.addListener((tabId) => attached.delete(tabId));
+chrome.debugger.onDetach.addListener(({ tabId }) => { attached.delete(tabId); dialogs.delete(tabId); });
+chrome.tabs.onRemoved.addListener((tabId) => { attached.delete(tabId); dialogs.delete(tabId); });
+chrome.debugger.onEvent.addListener(({ tabId }, method, params) => {
+  if (method === "Page.javascriptDialogOpening") {
+    const d = { type: params.type, message: params.message, defaultPrompt: params.defaultPrompt || "", url: params.url };
+    dialogs.set(tabId, d);
+    for (const w of dialogWaiters.get(tabId) || []) w(d);
+  } else if (method === "Page.javascriptDialogClosed") {
+    dialogs.delete(tabId);
+  }
+});
 
 // Keep a connection to the host and drop the "debugging this browser" bar when idle.
 chrome.alarms.create("thunder-keepalive", { periodInMinutes: 0.5 });

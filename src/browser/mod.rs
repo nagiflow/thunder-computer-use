@@ -36,6 +36,32 @@ fn quiet_ms() -> u64 {
     *Q.get_or_init(|| std::env::var("THUNDER_QUIET_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(QUIET_MS))
 }
 
+/// Start of the error for commands refused while a JavaScript dialog is open.
+const DIALOG_OPEN: &str = "A JavaScript ";
+
+/// The extension reports dialogs as errors: `dialog-opened:` when the command ran and
+/// opened one (the command counts as done), `dialog-blocked:` when one was already open.
+fn dialog_result(tab: i64, r: Result<J>) -> Result<J> {
+    match r {
+        Err(e) if e.starts_with("dialog-opened:") => Ok(J::Null),
+        Err(e) if e.starts_with("dialog-blocked:") => {
+            let d: J = serde_json::from_str(&e["dialog-blocked:".len()..]).unwrap_or(J::Null);
+            let kind = d["type"].as_str().unwrap_or("alert");
+            let answer = match kind {
+                "prompt" => "tab.handleDialog(true, \"reply\") to answer it or tab.handleDialog(false) to cancel",
+                "confirm" | "beforeunload" => "tab.handleDialog(true) to accept it or tab.handleDialog(false) to cancel",
+                _ => "tab.handleDialog() to dismiss it",
+            };
+            let default = d["defaultPrompt"].as_str().filter(|s| !s.is_empty()).map(|p| format!(" (default: {p:?})")).unwrap_or_default();
+            Err(format!(
+                "{DIALOG_OPEN}{kind} dialog is open on tab {tab}: {:?}{default}. The page is paused until it is answered: use {answer}.",
+                d["message"].as_str().unwrap_or("")
+            ))
+        }
+        r => r,
+    }
+}
+
 const NOT_CONNECTED: &str = "No browser connection. Install the bridge with `thunder-cu install-browser`, load the extension from the `extension/` folder (chrome://extensions > Developer mode > Load unpacked), and keep the browser running.";
 
 struct Conn {
@@ -142,7 +168,7 @@ impl Browser {
         } else {
             String::new()
         };
-        let r = self.call("cdp", json!({"tabId": tab, "method": method, "params": params}));
+        let r = dialog_result(tab, self.call("cdp", json!({"tabId": tab, "method": method, "params": params})));
         if std::env::var_os("THUNDER_DEBUG").is_some() {
             eprintln!("[cdp] {:>6.1} ms {method} {what}", t.elapsed().as_secs_f64() * 1000.0);
         }
@@ -218,6 +244,7 @@ impl Browser {
                         eprintln!("[settle] {elapsed} ms waiting: {}", v["why"]);
                     }
                 }
+                Err(e) if e.starts_with(DIALOG_OPEN) => return Err(e),
                 Err(_) => {} // between documents while navigating
             }
             std::thread::sleep(Duration::from_millis(12));
@@ -226,7 +253,11 @@ impl Browser {
     }
 
     pub fn state(&mut self, tab: i64, full: bool) -> Result<String> {
-        let snap = self.settle(tab, Duration::from_secs(8), true)?.ok_or("no snapshot")?;
+        let snap = match self.settle(tab, Duration::from_secs(8), true) {
+            // A paused page has no state to read; the dialog is the state.
+            Err(e) if e.starts_with(DIALOG_OPEN) => return Ok(e),
+            r => r?.ok_or("no snapshot")?,
+        };
         let doc = snap["doc"].as_str().unwrap_or("").to_string();
         let lines: Vec<Line> = snap["lines"]
             .as_array()
@@ -283,7 +314,7 @@ impl Browser {
     fn cdp_batch(&mut self, tab: i64, commands: Vec<J>) -> Result<J> {
         let t = Instant::now();
         let n = commands.len();
-        let r = self.call("cdpBatch", json!({"tabId": tab, "commands": commands}));
+        let r = dialog_result(tab, self.call("cdpBatch", json!({"tabId": tab, "commands": commands})));
         if std::env::var_os("THUNDER_DEBUG").is_some() {
             eprintln!("[cdp] {:>6.1} ms batch of {n}", t.elapsed().as_secs_f64() * 1000.0);
         }
@@ -434,6 +465,18 @@ impl Browser {
             self.tabs.entry(tab).or_default().expect_new_doc = old;
         }
         self.settle(tab, Duration::from_secs(15), false)?;
+        Ok(())
+    }
+
+    /// Answer the open alert/confirm/prompt/beforeunload dialog.
+    pub fn handle_dialog(&mut self, tab: i64, accept: bool, prompt_text: Option<&str>) -> Result<()> {
+        let mut p = json!({"accept": accept});
+        if let Some(t) = prompt_text {
+            p["promptText"] = J::String(t.into());
+        }
+        self.cdp(tab, "Page.handleJavaScriptDialog", p)
+            .map_err(|e| if e.contains("No dialog") { format!("No dialog is open on tab {tab}.") } else { e })?;
+        self.acted(tab);
         Ok(())
     }
 

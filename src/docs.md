@@ -28,6 +28,7 @@ Tabs are driven through the browser's DevTools protocol, **in the background**: 
 - `tab.goto(url)`, `tab.back()`, `tab.forward()`, `tab.reload()`, `tab.getScreenshot()` (CSS pixels, so `[x, y]` from it works with click), `tab.evaluate("document.title")` (the quickest way to read page text or data), `tab.close()`
 - Files: `tab.setFiles(id, ["/abs/path.csv"])` attaches files to a file input (or the input behind its label or button) and returns the attached names. `tab.download(id | url, {dir})` saves a link into ~/Downloads (or `dir`) with the page's cookies and no Save dialog, and returns `{path, bytes}`. After a click that starts a download, use `tab.waitForDownload()`.
 - Paragraphs read in order, with links inline as `[link text](id)`: `click(id)` follows that link.
+- Dialogs: when a page opens `alert`, `confirm` or `prompt`, the page pauses and `tab.getState()` shows the dialog and its message. Answer it with `tab.handleDialog()` (OK), `tab.handleDialog(false)` (Cancel) or `tab.handleDialog(true, "text")` for a prompt.
 - `tab.cdp(method, params)` sends a raw DevTools protocol command (escape hatch).
 - `tab.show()` brings the tab to the front. Use it only to hand the tab to the user (logins, CAPTCHAs, payments).
 - Without the extension, browsers still work as regular apps through `cua.getApp("Google Chrome")`, but only on the visible tab.

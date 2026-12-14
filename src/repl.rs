@@ -522,6 +522,7 @@ fn dispatch_tab(sh: &mut Shared, m: &str, a: &J) -> Result<J, String> {
             finish_download(sh, tab, id, deadline.saturating_duration_since(Instant::now()), (None, None))
         }
         "cdp" => b.raw_cdp(tab()?, s(a, "method"), a.get("params").cloned().unwrap_or(json!({}))),
+        "dialog" => b.handle_dialog(tab()?, a["accept"].as_bool().unwrap_or(true), a["text"].as_str()).map(|_| J::Null),
         "show" => b.show(tab()?).map(|_| J::Null),
         "close" => b.close(tab()?).map(|_| J::Null),
         m => Err(format!("unknown tab method {m}")),
