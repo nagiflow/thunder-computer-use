@@ -7,7 +7,7 @@ use objc2::rc::Retained;
 use objc2::runtime::Bool;
 use objc2_app_kit::{
     NSAnimatablePropertyContainer, NSAnimationContext, NSApplication, NSApplicationActivationPolicy, NSBackingStoreType, NSBezierPath,
-    NSColor, NSImage, NSImageView, NSScreen, NSWindow, NSWindowCollectionBehavior, NSWindowOrderingMode, NSWindowStyleMask,
+    NSColor, NSImage, NSImageView, NSScreen, NSWindow, NSWindowCollectionBehavior, NSWindowStyleMask,
 };
 use objc2_foundation::{NSPoint, NSRect, NSSize};
 use std::cell::RefCell;
@@ -109,9 +109,14 @@ pub fn move_to(x: f64, y: f64, window_id: Option<u32>) {
         return;
     }
     GENERATION.fetch_add(1, Ordering::Relaxed);
+    let covered = window_id.is_some_and(|id| covered(x, y, id));
     DispatchQueue::main().exec_async(move || {
         let mtm = MainThreadMarker::new().unwrap();
         let w = window(mtm);
+        if covered {
+            w.orderOut(None);
+            return;
+        }
         let origin = NSPoint::new(x - TIP_X, screen_height(mtm) - y - SIZE + TIP_Y);
         let frame = NSRect::new(origin, NSSize::new(SIZE, SIZE));
         let visible = w.isVisible();
@@ -126,17 +131,24 @@ pub fn move_to(x: f64, y: f64, window_id: Option<u32>) {
             w.setFrame_display(frame, true);
         }
         w.setAlphaValue(1.0);
-        match window_id {
-            Some(id) => {
-                w.setLevel(0);
-                w.orderWindow_relativeTo(NSWindowOrderingMode::Above, id as isize);
-            }
-            None => {
-                w.setLevel(102);
-                w.orderFrontRegardless();
-            }
-        }
+        // A background app can't order a normal-level window above another app's windows
+        // (both AppKit and SkyLight ordering get overridden), so float it and hide it
+        // where the target is covered instead.
+        w.setLevel(102);
+        w.orderFrontRegardless();
     });
+}
+
+/// Is another window in front of `target` at `(x, y)`?
+fn covered(x: f64, y: f64, target: u32) -> bool {
+    let me = std::process::id() as i32;
+    super::apps::windows(None)
+        .into_iter()
+        .find(|w| {
+            let [wx, wy, ww, wh] = w.bounds;
+            w.on_screen && w.layer == 0 && w.pid != me && x >= wx && x < wx + ww && y >= wy && y < wy + wh
+        })
+        .is_some_and(|w| w.window_id != target)
 }
 
 /// Brief press feedback.
