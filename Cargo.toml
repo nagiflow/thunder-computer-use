@@ -6,7 +6,6 @@ rust-version = "1.88"
 description = "Fast, background computer use for AI agents: an MCP server that drives macOS apps and browser tabs without taking over your mouse, keyboard or focus."
 license = "MIT"
 repository = "https://github.com/nagiflow/thunder-computer-use"
-homepage = "https://github.com/nagiflow/thunder-computer-use"
 readme = "README.md"
 keywords = ["mcp", "computer-use", "automation", "accessibility", "agents"]
 categories = ["command-line-utilities", "accessibility", "development-tools"]
