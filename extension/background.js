@@ -16,6 +16,22 @@ const dialogs = new Map();
 const dialogWaiters = new Map(); // tabId -> Set of resolve functions
 let agentGroup = null;
 
+// Passkey/FedCM requests fail as if the user cancelled, until tab.show() hands the tab over.
+// Conditional (autofill) requests stay pending instead: some sites retry those on failure.
+const NO_PASSKEYS = `(() => {
+  const c = navigator.credentials;
+  if (!c || c.__thunder) return;
+  c.__thunder = true;
+  for (const m of ["get", "create"]) {
+    const orig = c[m].bind(c);
+    c[m] = (o) => {
+      if (window.__thunderPasskeys || !(o && (o.publicKey || o.identity))) return orig(o);
+      if (o.mediation === "conditional") return new Promise((_, rej) => o.signal?.addEventListener("abort", () => rej(o.signal.reason)));
+      return Promise.reject(new DOMException("The operation either timed out or was not allowed.", "NotAllowedError"));
+    };
+  }
+})()`;
+
 function connect() {
   if (port) return;
   try {
@@ -55,6 +71,9 @@ function ensureAttached(tabId) {
         await chrome.debugger.sendCommand({ tabId }, "Emulation.setFocusEmulationEnabled", { enabled: true });
         // Page events report dialogs.
         await chrome.debugger.sendCommand({ tabId }, "Page.enable");
+        // Focus emulation lets passkey requests through, and Chrome then activates the
+        // browser to show its passkey dialog, taking the foreground from the user.
+        await chrome.debugger.sendCommand({ tabId }, "Page.addScriptToEvaluateOnNewDocument", { source: NO_PASSKEYS, runImmediately: true });
       } finally {
         attaching.delete(tabId);
       }
@@ -133,7 +152,12 @@ async function handle(method, p) {
       await chrome.tabs.remove(p.tabId);
       return null;
     case "showTab": {
-      // Only for explicit hand-off to the user.
+      // Only for explicit hand-off to the user, who may need passkeys.
+      if (attached.has(p.tabId)) {
+        await chrome.debugger.sendCommand({ tabId: p.tabId }, "Runtime.evaluate", { expression: "window.__thunderPasskeys = true" }).catch(() => {});
+        attached.delete(p.tabId);
+        await chrome.debugger.detach({ tabId: p.tabId }).catch(() => {});
+      }
       const t = await chrome.tabs.update(p.tabId, { active: true });
       await chrome.windows.update(t.windowId, { focused: true });
       return tabInfo(t);

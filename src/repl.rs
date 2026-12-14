@@ -304,7 +304,16 @@ fn modifiers(k: Option<&str>) -> Result<u64, String> {
 
 fn dispatch(sh: &mut Shared, method: &str, a: &J) -> Result<J, String> {
     if let Some(m) = method.strip_prefix("tab.") {
-        return dispatch_tab(sh, m, a);
+        if m == "show" {
+            return dispatch_tab(sh, m, a);
+        }
+        // Popups and native browser dialogs activate the browser; give the foreground back.
+        let front = crate::mac::apps::frontmost_pid();
+        let r = dispatch_tab(sh, m, a);
+        if let Some(bp) = sh.browser.browser_pid() {
+            crate::mac::desktop::keep_front(front, bp);
+        }
+        return r;
     }
     let d = &mut sh.desktop;
     match method {

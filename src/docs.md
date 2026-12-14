@@ -30,7 +30,7 @@ Tabs are driven through the browser's DevTools protocol, **in the background**: 
 - Paragraphs read in order, with links inline as `[link text](id)`: `click(id)` follows that link.
 - Dialogs: when a page opens `alert`, `confirm` or `prompt`, the page pauses and `tab.getState()` shows the dialog and its message. Answer it with `tab.handleDialog()` (OK), `tab.handleDialog(false)` (Cancel) or `tab.handleDialog(true, "text")` for a prompt.
 - `tab.cdp(method, params)` sends a raw DevTools protocol command (escape hatch).
-- `tab.show()` brings the tab to the front. Use it only to hand the tab to the user (logins, CAPTCHAs, payments).
+- `tab.show()` brings the tab to the front. Use it only to hand the tab to the user (logins, CAPTCHAs, payments). Passkey and security-key prompts fail in agent tabs (the page sees a cancel), so hand those to the user with `tab.show()` or pick another sign-in method.
 - Without the extension, browsers still work as regular apps through `cua.getApp("Google Chrome")`, but only on the visible tab.
 
 ## Rules for speed
