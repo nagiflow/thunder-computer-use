@@ -895,7 +895,7 @@ fn prefers_press(el: &Elem) -> bool {
 
 /// If acting made the target app steal the foreground, give it back to the user's app.
 /// Activation happens asynchronously, so watch briefly off the hot path.
-fn keep_front(before: Option<Pid>, target: Pid) {
+pub fn keep_front(before: Option<Pid>, target: Pid) {
     let Some(prev) = before else { return };
     if prev == target {
         return;
