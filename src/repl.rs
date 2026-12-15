@@ -397,6 +397,7 @@ fn dispatch(sh: &mut Shared, method: &str, a: &J) -> Result<J, String> {
             d.drag(pid(a)?, point(&a["from"])?, point(&a["to"])?)?;
             Ok(J::Null)
         }
+        "open" => d.open_file(pid(a)?, s(a, "path")).map(|_| J::Null),
         "scroll" => {
             let pages = a.get("pages").and_then(J::as_f64).unwrap_or(1.0).clamp(0.1, 50.0);
             d.scroll(pid(a)?, point(&a["target"])?, s(a, "direction"), pages)?;
@@ -572,9 +573,23 @@ fn dispatch_tab(sh: &mut Shared, m: &str, a: &J) -> Result<J, String> {
         "history" => b.history(tab()?, s(a, "js")).map(|_| J::Null),
         "eval" => b.evaluate(tab()?, s(a, "code")),
         "screenshot" => {
-            let data = b.screenshot(tab()?)?;
+            let clip = match (a.get("element").and_then(J::as_u64), a.get("clip").filter(|c| c.is_object())) {
+                (Some(id), _) => Some(crate::browser::Clip::Element(id as u32)),
+                (None, Some(c)) => Some(crate::browser::Clip::Rect(
+                    c["x"].as_f64().unwrap_or(0.0),
+                    c["y"].as_f64().unwrap_or(0.0),
+                    c["width"].as_f64().unwrap_or(0.0),
+                    c["height"].as_f64().unwrap_or(0.0),
+                )),
+                _ => None,
+            };
+            let (data, rect) = b.screenshot(tab()?, clip)?;
             sh.out.push(Item::Image { data, mime: "image/jpeg" });
-            Ok(J::Null)
+            Ok(rect)
+        }
+        "drag" => {
+            let steps = a.get("steps").and_then(J::as_u64).unwrap_or(10).clamp(1, 100) as u32;
+            b.drag(tab()?, tab_target(&a["from"])?, tab_target(&a["to"])?, steps).map(|_| J::Null)
         }
         "setFiles" => {
             let paths: Vec<String> =

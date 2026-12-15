@@ -19,13 +19,14 @@ You control apps by running JavaScript in a persistent session. Variables surviv
 - `app.scroll(id | [x, y], "down"|"up"|"left"|"right", pages = 1)`, `app.drag(from, to)`
 - `app.performSecondaryAction(id, "Show Menu")` runs one of the actions listed in the line's "Secondary Actions".
 - `app.paste("text")` pastes through the clipboard and restores the user's clipboard afterwards.
+- `app.open("/abs/path")` opens a file in the app in the background. Use it instead of the Open dialog: in sandboxed apps (QuickTime, Preview, TextEdit…) that dialog runs in a separate process that ignores keystrokes.
 
 ## Browser tabs (Chrome, Brave, Edge, Arc with the Thunder extension)
 Tabs are driven through the browser's DevTools protocol, **in the background**: the user keeps using their own tab, even in the same window.
 - `cua.listTabs()` returns `[{id, title, url, active, agent}]`. `const tab = cua.createTab("https://…")` opens a background tab in the "⚡ Agent" group and prints its state. `cua.getTab(id | "url or title text")` attaches to an existing tab.
 - `tab.getState()` lists what the viewport shows: interactive elements and text, as `<id> <role> <name>, Value: …, URL: …`. It returns a diff after the first call, like getAXState. Scroll to see more.
-- `tab.click(id | [x, y])`, `tab.fill(id, "text")` (replaces the value), `tab.typeText("text")`, `tab.pressKey("Enter" | "cmd+a")`, `tab.selectOption(id, "Blue")`, `tab.scroll("down", pages)` or `tab.scroll(id, "down")`
-- `tab.goto(url)`, `tab.back()`, `tab.forward()`, `tab.reload()`, `tab.getScreenshot()` (CSS pixels, so `[x, y]` from it works with click), `tab.evaluate("document.title")` (the quickest way to read page text or data), `tab.close()`
+- `tab.click(id | [x, y])`, `tab.fill(id, "text")` (replaces the value), `tab.typeText("text")`, `tab.pressKey("Enter" | "cmd+a")`, `tab.selectOption(id, "Blue")`, `tab.scroll("down", pages)` or `tab.scroll(id, "down")`, `tab.drag(from, to, {steps: 10})` (id or `[x, y]`; for canvases, sliders and drag-and-drop)
+- `tab.goto(url)`, `tab.back()`, `tab.forward()`, `tab.reload()`, `tab.getScreenshot()` (CSS pixels, so `[x, y]` from it works with click; `tab.getScreenshot({element: id})` or `{clip: {x, y, width, height}}` captures only that area, which is faster to read for a canvas or game board, and returns its `{x, y}` offset to add to points in the image), `tab.evaluate("document.title")` (the quickest way to read page text or data), `tab.close()`
 - Files: `tab.setFiles(id, ["/abs/path.csv"])` attaches files to a file input (or the input behind its label or button) and returns the attached names. `tab.download(id | url, {dir})` saves a link into ~/Downloads (or `dir`) with the page's cookies and no Save dialog, and returns `{path, bytes}`. After a click that starts a download, use `tab.waitForDownload()`.
 - Paragraphs read in order, with links inline as `[link text](id)`: `click(id)` follows that link.
 - Dialogs: when a page opens `alert`, `confirm` or `prompt`, the page pauses and `tab.getState()` shows the dialog and its message. Answer it with `tab.handleDialog()` (OK), `tab.handleDialog(false)` (Cancel) or `tab.handleDialog(true, "text")` for a prompt.

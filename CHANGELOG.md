@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+Fixes for gaps found while replaying OpenAI's Skydive demos.
+
+- `app.open(path)` opens a file in a native app in the background, without the Open dialog. Sandboxed apps (QuickTime, Preview, TextEdit) run that dialog in another process, which ignores background keystrokes.
+- `tab.drag(from, to, {steps})` drags in a browser tab with pointer events, so agents can draw in canvas apps like Excalidraw.
+- `tab.getScreenshot({element: id})` and `tab.getScreenshot({clip: {x, y, width, height}})` capture only part of the page and return its offset. This makes screenshots of canvas games and boards smaller and faster to read.
+- The "user is still interacting" guard no longer counts thunder's own key presses as user input. They reset the system idle time, so after a key press to the frontmost app, the next action was refused for 5 s.
+
 ## 0.2.0
 
 Faster browser tabs, file uploads and downloads. Measured against Codex's built-in Computer plugin on its own fixtures, see benchmarks/README.md.

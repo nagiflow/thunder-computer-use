@@ -3,6 +3,7 @@
 
 use super::cf::*;
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 // CGEventType
@@ -32,8 +33,8 @@ pub const OPTION: u64 = 0x0008_0000;
 pub const COMMAND: u64 = 0x0010_0000;
 pub const FN: u64 = 0x0080_0000;
 
-/// A private event source: our events never touch the user's HID state
-/// (modifier keys, idle time), which is also how we tell user input from ours.
+/// A private event source: our events don't pick up the user's held modifier
+/// keys. They still reset the system idle time, so `mark` records when we post.
 fn source() -> CFTypeRef {
     static S: OnceLock<usize> = OnceLock::new();
     *S.get_or_init(|| unsafe { CGEventSourceCreate(-1) } as usize) as CFTypeRef
@@ -86,7 +87,19 @@ fn sl_post_to_pid() -> usize {
 /// Deliver to the process. SkyLight's variant reaches Chromium and Catalyst apps;
 /// the public one is what plain AppKit apps read. Posting both to AppKit apps
 /// duplicates events (breaks drags), so SkyLight is used only where needed.
+static LAST_POST_MS: AtomicU64 = AtomicU64::new(0);
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+}
+
+/// Note that we just posted input, so `seconds_since_user_input` can tell it from the user's.
+fn mark() {
+    LAST_POST_MS.store(now_ms(), Ordering::Relaxed);
+}
+
 fn post(t: &Target, ev: &Obj) {
+    mark();
     let f = sl_post_to_pid();
     if t.skylight && f != 0 {
         let f: unsafe extern "C" fn(Pid, CFTypeRef) = unsafe { std::mem::transmute(f) };
@@ -237,6 +250,7 @@ pub fn scroll(t: &Target, at: CGPoint, dx: f64, dy: f64) {
             set_window_location(ev.ptr(), CGPoint { x: at.x - o.x, y: at.y - o.y });
         }
         // One channel: deltas posted through both are applied twice.
+        mark();
         unsafe { CGEventPostToPid(t.pid, ev.ptr()) };
         std::thread::sleep(Duration::from_millis(4));
     }
@@ -250,6 +264,7 @@ fn key_event(t: &Target, code: u16, down: bool, flags: u64, text: Option<&[u16]>
             CGEventKeyboardSetUnicodeString(ev.ptr(), u.len(), u.as_ptr());
         }
         // One channel only: keys posted through both arrive twice.
+        mark();
         CGEventPostToPid(t.pid, ev.ptr());
     }
 }
@@ -419,6 +434,7 @@ unsafe extern "C" {
 }
 
 fn post_record(pid: Pid, rec: &[u8; 0xf8]) -> bool {
+    mark();
     type F = unsafe extern "C" fn(*const Psn, *const u8) -> i32;
     static F_: OnceLock<usize> = OnceLock::new();
     let f = *F_.get_or_init(|| dlsym(Some(SKYLIGHT), "SLPSPostEventRecordTo") as usize);
@@ -458,15 +474,30 @@ pub fn make_key_window(pid: Pid, window_id: u32) {
     }
 }
 
-/// Seconds since the user last touched a real input device.
+/// Seconds since the user last touched a real input device, or infinity when
+/// the latest input was our own.
 pub fn seconds_since_user_input() -> f64 {
     // kCGEventSourceStateHIDSystemState = 1, kCGAnyInputEventType = !0
-    unsafe { CGEventSourceSecondsSinceLastEventType(1, u32::MAX) }
+    let idle = unsafe { CGEventSourceSecondsSinceLastEventType(1, u32::MAX) };
+    let ours = now_ms().saturating_sub(LAST_POST_MS.load(Ordering::Relaxed)) as f64 / 1000.0;
+    if is_ours(idle, ours) { f64::INFINITY } else { idle }
+}
+
+// ponytail: user input within 0.5 s of our last event reads as ours; per-event
+// tagging (an event field the HID system keeps) would be exact if that ever matters.
+fn is_ours(idle: f64, since_our_post: f64) -> bool {
+    (idle - since_our_post).abs() < 0.5
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn our_own_input_is_not_the_users() {
+        assert!(is_ours(2.1, 2.0)); // idle reset by our key press 2 s ago
+        assert!(!is_ours(0.3, 2.0)); // the user typed after our press
+        assert!(!is_ours(19.0, 2.0)); // user idle; our post didn't register as input
+    }
     #[test]
     fn combos() {
         assert_eq!(parse_combo("cmd+c").unwrap(), (8, COMMAND));
