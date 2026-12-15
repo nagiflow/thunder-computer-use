@@ -156,6 +156,7 @@ tab.fill(4, "Rust programming language"); tab.pressKey("Enter"); tab.getState();
 | `THUNDER_NO_CURSOR=1` | don't show the agent cursor |
 | `THUNDER_ALLOW_TERMINALS=1` | allow driving terminal apps (blocked by default) |
 | `THUNDER_DENY_APPS=1Password,com.apple.MobileSMS` | never drive these apps (names or bundle IDs) |
+| `THUNDER_WRITE_DIRS=/Users/me/Exports:/Volumes/Data/out` | extra folders `writeFile` may write to (only `/tmp` and `$TMPDIR` by default) |
 | `THUNDER_BROWSER=brave` | which browser bridge to use when several are running |
 | `THUNDER_BROWSER_SOCKET=…/browser-123.sock` | pin one bridge exactly (several profiles of one browser) |
 | `THUNDER_QUIET_MS=40` | DOM quiet time that counts as settled in browser tabs |

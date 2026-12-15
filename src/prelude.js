@@ -111,10 +111,21 @@
   globalThis.console = { log: globalThis.write, info: globalThis.write, warn: globalThis.write, error: globalThis.write };
   globalThis.nodeRepl = { write: globalThis.write };
   globalThis.readFile = (path) => call("readFile", { path: String(path) });
-  // ponytail: agents reach for Node's fs; only the read path is shimmed.
+  // Non-strings are saved as compact JSON.
+  globalThis.writeFile = (path, data) =>
+    call("writeFile", { path: String(path), text: typeof data === "string" ? data : JSON.stringify(data) });
+  // ponytail: agents reach for Node's fs; only readFileSync/writeFileSync are shimmed.
   globalThis.require = (m) => {
-    if (m === "fs" || m === "node:fs") return { readFileSync: (p) => readFile(p) };
-    throw new Error(`require("${m}") is not available; use readFile(path) for local files`);
+    if (m === "fs" || m === "node:fs") {
+      const fs = { readFileSync: (p) => readFile(p), writeFileSync: (p, d) => writeFile(p, d) };
+      return new Proxy(fs, {
+        get(t, k) {
+          if (k in t || typeof k === "symbol" || k === "then" || k === "toJSON") return t[k];
+          throw new Error(`fs.${k} is not available; use readFile(path) / writeFile(path, data)`);
+        },
+      });
+    }
+    throw new Error(`require("${m}") is not available; use readFile(path) / writeFile(path, data) for local files`);
   };
   globalThis.sleep = (ms) => call("sleep", { ms: Number(ms) });
   globalThis.setTimeout = (fn, ms) => { sleep(ms); fn(); return 0; };

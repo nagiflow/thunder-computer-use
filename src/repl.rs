@@ -303,6 +303,30 @@ fn modifiers(k: Option<&str>) -> Result<u64, String> {
     input::parse_combo(&format!("{k}+a")).map(|(_, f)| f)
 }
 
+/// Writes only under the temp folders and THUNDER_WRITE_DIRS, so a prompt injection
+/// can't overwrite dotfiles. Symlinks and `..` are resolved before the check.
+fn write_file(path: &str, text: &str) -> Result<(), String> {
+    use std::path::{Path, PathBuf};
+    let p = Path::new(path);
+    let (Some(dir), Some(name)) = (p.parent().filter(|_| p.is_absolute()), p.file_name()) else {
+        return Err("needs an absolute file path".into());
+    };
+    let target = std::fs::canonicalize(dir).map_err(|e| e.to_string())?.join(name);
+    // An existing file may be a symlink pointing elsewhere; check where it lands.
+    let real = if target.symlink_metadata().is_ok() { std::fs::canonicalize(&target).map_err(|e| e.to_string())? } else { target };
+    let extra = std::env::var("THUNDER_WRITE_DIRS").unwrap_or_default();
+    let roots: Vec<PathBuf> = ["/tmp".into(), std::env::temp_dir()]
+        .into_iter()
+        .chain(extra.split(':').filter(|d| !d.is_empty()).map(PathBuf::from))
+        .filter_map(|r| std::fs::canonicalize(r).ok())
+        .collect();
+    if !roots.iter().any(|r| real.starts_with(r)) {
+        let list: Vec<_> = roots.iter().map(|r| r.display().to_string()).collect();
+        return Err(format!("only files under {} can be written; set THUNDER_WRITE_DIRS to allow more folders", list.join(", ")));
+    }
+    std::fs::write(&real, text).map_err(|e| e.to_string())
+}
+
 fn dispatch(sh: &mut Shared, method: &str, a: &J) -> Result<J, String> {
     if let Some(m) = method.strip_prefix("tab.") {
         if m == "show" {
@@ -323,6 +347,7 @@ fn dispatch(sh: &mut Shared, method: &str, a: &J) -> Result<J, String> {
             Ok(J::Null)
         }
         "readFile" => std::fs::read_to_string(s(a, "path")).map(J::String).map_err(|e| format!("readFile {}: {e}", s(a, "path"))),
+        "writeFile" => write_file(s(a, "path"), s(a, "text")).map(|_| J::Null).map_err(|e| format!("writeFile {}: {e}", s(a, "path"))),
         "help" => {
             sh.out.push(Item::Text(DOCS.to_string()));
             Ok(J::Null)
@@ -698,6 +723,26 @@ mod tests {
         assert_eq!(texts(&r.run(&format!("readFile('{p}')"))), vec!["héllo"]);
         assert_eq!(texts(&r.run(&format!("require('fs').readFileSync('{p}', 'utf8')"))), vec!["héllo"]);
         assert!(r.run("readFile('/nonexistent/x')").is_error);
+        let w = std::env::temp_dir().join("thunder_writefile_test.json");
+        let w = w.display();
+        assert!(!r.run(&format!("require('fs').writeFileSync('{w}', {{a: 1}})")).is_error);
+        assert_eq!(texts(&r.run(&format!("readFile('{w}')"))), vec![r#"{"a":1}"#]);
+        assert!(!r.run(&format!("writeFile('{w}', 'é')")).is_error);
+        assert_eq!(texts(&r.run(&format!("readFile('{w}')"))), vec!["é"]);
+        assert!(r.run("writeFile('/nonexistent/x', 'y')").is_error);
+        // Outside the allowed folders, including via `..` and symlinks.
+        let home = std::env::var("HOME").unwrap();
+        let tmp = std::env::temp_dir();
+        assert!(r.run(&format!("writeFile('{home}/thunder_should_not_exist', 'y')")).is_error);
+        assert!(r.run(&format!("writeFile('{}/../../thunder_should_not_exist', 'y')", tmp.display())).is_error);
+        let link = tmp.join("thunder_writefile_link");
+        let _ = std::fs::remove_file(&link);
+        std::os::unix::fs::symlink(format!("{home}/thunder_should_not_exist"), &link).unwrap();
+        assert!(r.run(&format!("writeFile('{}', 'y')", link.display())).is_error);
+        assert!(!std::path::Path::new(&format!("{home}/thunder_should_not_exist")).exists());
+        // Unshimmed fs methods name themselves instead of "not a function".
+        let e = r.run("require('fs').appendFileSync('/tmp/x', 'y')");
+        assert!(e.is_error && texts(&e).concat().contains("fs.appendFileSync is not available"), "{:?}", texts(&e));
         assert!(r.run("require('child_process')").is_error);
         // A trailing value equal to the last printed text is not printed twice.
         assert_eq!(texts(&r.run("write('x'); 'x'")), vec!["x"]);
