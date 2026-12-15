@@ -89,6 +89,12 @@ pub struct Browser {
     last_input_ms: u64,
 }
 
+pub enum Clip {
+    Element(u32),
+    /// x, y, width, height in viewport CSS pixels.
+    Rect(f64, f64, f64, f64),
+}
+
 pub enum Target {
     Element(u32),
     Coord(f64, f64),
@@ -624,17 +630,53 @@ impl Browser {
     }
 
     /// JPEG of the viewport in CSS pixels, so its coordinates work with click([x, y]).
-    pub fn screenshot(&mut self, tab: i64) -> Result<Vec<u8>> {
+    /// JPEG of the viewport, or of one element or viewport rectangle. Returns the
+    /// captured rectangle in viewport CSS pixels, so a point in the image plus its
+    /// x/y is a click coordinate.
+    pub fn screenshot(&mut self, tab: i64, clip: Option<Clip>) -> Result<(Vec<u8>, J)> {
         self.settle(tab, Duration::from_secs(5), false)?;
-        let m = self.eval(tab, "({w:innerWidth,h:innerHeight,x:scrollX,y:scrollY,dpr:devicePixelRatio})")?;
+        let r = match clip {
+            None => self.eval(tab, "({x:0,y:0,width:innerWidth,height:innerHeight})")?,
+            Some(Clip::Rect(x, y, w, h)) => json!({"x": x, "y": y, "width": w, "height": h}),
+            Some(Clip::Element(id)) => self.eval(
+                tab,
+                &format!(
+                    "(()=>{{const e=__thunder.get({id});e.scrollIntoView({{block:'nearest',inline:'nearest',behavior:'instant'}});\
+                     const r=e.getBoundingClientRect();return {{x:r.left,y:r.top,width:r.width,height:r.height}}}})()"
+                ),
+            )?,
+        };
+        let m = self.eval(tab, "({x:scrollX,y:scrollY,dpr:devicePixelRatio})")?;
         let dpr = m["dpr"].as_f64().unwrap_or(1.0).max(0.1);
-        let r = self.cdp(
+        let f = |k: &str| r[k].as_f64().unwrap_or(0.0);
+        if f("width") < 1.0 || f("height") < 1.0 {
+            return Err("Nothing to capture: the area is empty.".into());
+        }
+        let shot = self.cdp(
             tab,
             "Page.captureScreenshot",
-            json!({"format": "jpeg", "quality": 80, "clip": {"x": m["x"], "y": m["y"], "width": m["w"], "height": m["h"], "scale": 1.0 / dpr}}),
+            json!({"format": "jpeg", "quality": 80, "clip": {"x": f("x") + m["x"].as_f64().unwrap_or(0.0), "y": f("y") + m["y"].as_f64().unwrap_or(0.0), "width": f("width"), "height": f("height"), "scale": 1.0 / dpr}}),
         )?;
-        let data = r["data"].as_str().ok_or("no screenshot data")?;
-        base64_decode(data).ok_or_else(|| "bad screenshot data".to_string())
+        let data = shot["data"].as_str().ok_or("no screenshot data")?;
+        let jpeg = base64_decode(data).ok_or_else(|| "bad screenshot data".to_string())?;
+        Ok((jpeg, json!({"x": f("x").round(), "y": f("y").round(), "width": f("width").round(), "height": f("height").round()})))
+    }
+
+    /// Press at `from`, move in `steps` to `to`, release: enough for canvases,
+    /// sliders and drag-and-drop that listen to pointer events.
+    pub fn drag(&mut self, tab: i64, from: Target, to: Target, steps: u32) -> Result<()> {
+        let (x0, y0) = self.point(tab, &from)?;
+        let (x1, y1) = self.point(tab, &to)?;
+        let ev = |kind: &str, x: f64, y: f64, buttons: u32| json!({"method": "Input.dispatchMouseEvent", "params": {"type": kind, "x": x, "y": y, "button": "left", "buttons": buttons, "clickCount": 1}});
+        let mut cmds = vec![ev("mouseMoved", x0, y0, 0), ev("mousePressed", x0, y0, 1)];
+        for i in 1..=steps {
+            let t = f64::from(i) / f64::from(steps);
+            cmds.push(ev("mouseMoved", x0 + (x1 - x0) * t, y0 + (y1 - y0) * t, 1));
+        }
+        cmds.push(ev("mouseReleased", x1, y1, 0));
+        self.cdp_batch(tab, cmds)?;
+        self.acted(tab);
+        Ok(())
     }
 
     pub fn close(&mut self, tab: i64) -> Result<()> {

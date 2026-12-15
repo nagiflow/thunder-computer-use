@@ -33,6 +33,7 @@
     doubleClick(t, opts = {}) { this.click(t, { ...opts, clickCount: 2 }); }
     rightClick(t, opts = {}) { this.click(t, { ...opts, mouseButton: "right" }); }
     drag(from, to) { call("drag", { pid: this.pid, from: target(from), to: target(to) }); }
+    open(path) { call("open", { pid: this.pid, path: String(path) }); }
     scroll(t, direction = "down", pages = 1) { call("scroll", { pid: this.pid, target: target(t), direction, pages }); }
     setValue(id, value, opts = {}) { call("setValue", { pid: this.pid, id, value: String(value), submit: !!opts.submit }); }
     selectText(id, text, opts = {}) { call("selectText", { pid: this.pid, id, text, prefix: opts.prefix ?? null, suffix: opts.suffix ?? null }); }
@@ -73,7 +74,11 @@
     forward() { call("tab.history", { tab: this.id, js: "history.forward()" }); }
     reload() { call("tab.history", { tab: this.id, js: "location.reload()" }); }
     evaluate(code) { return call("tab.eval", { tab: this.id, code: typeof code === "function" ? `(${code})()` : String(code) }); }
-    getScreenshot() { return call("tab.screenshot", { tab: this.id }); }
+    getScreenshot(opts = {}) {
+      const element = typeof opts === "number" ? opts : opts.element;
+      return call("tab.screenshot", { tab: this.id, element: element ?? null, clip: opts.clip ?? null });
+    }
+    drag(from, to, opts = {}) { call("tab.drag", { tab: this.id, from: target(from), to: target(to), steps: opts.steps ?? 10 }); }
     setFiles(id, paths) { return call("tab.setFiles", { tab: this.id, id, paths: [].concat(paths).map(String) }); }
     download(target, opts = {}) { return call("tab.download", { tab: this.id, target, timeoutMs: opts.timeoutMs ?? 60000, dir: opts.dir ?? null }); }
     waitForDownload(opts = {}) { return call("tab.waitDownload", { tab: this.id, timeoutMs: opts.timeoutMs ?? 30000 }); }

@@ -146,6 +146,32 @@ impl Desktop {
         self.sessions.get_mut(&pid).ok_or_else(|| format!("No session for pid {pid}; call cua.getApp() first."))
     }
 
+    /// Open a file in the app without bringing it to the front: no Open dialog,
+    /// which sandboxed apps run in another process that our input can't reach.
+    pub fn open_file(&mut self, pid: Pid, file: &str) -> Result<()> {
+        if !std::path::Path::new(file).exists() {
+            return Err(format!("No such file: {file}"));
+        }
+        let s = self.session(pid)?;
+        let app = s.info.path.clone().ok_or("The app's location is unknown, so it can't open files.")?;
+        let out =
+            std::process::Command::new("/usr/bin/open").args(["-g", "-a", &app, "--", file]).output().map_err(|e| format!("open: {e}"))?;
+        if !out.status.success() {
+            return Err(format!("open failed: {}", String::from_utf8_lossy(&out.stderr).trim()));
+        }
+        // `open` returns before the window exists; wait for one named after the file.
+        let name = std::path::Path::new(file).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let deadline = now() + 3.0;
+        while now() < deadline
+            && !ax::attr_elems(&s.app, "AXWindows").iter().any(|w| ax::attr_string(w, "AXTitle").is_some_and(|t| t.contains(&name)))
+        {
+            std::thread::sleep(Duration::from_millis(30));
+        }
+        s.needs_settle = true;
+        s.last_action_end = now();
+        Ok(())
+    }
+
     pub fn app_name(&self, pid: Pid) -> String {
         self.sessions.get(&pid).map(|s| s.info.name.clone()).unwrap_or_default()
     }
