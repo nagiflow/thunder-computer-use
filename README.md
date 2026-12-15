@@ -28,6 +28,8 @@ app.click(12); app.typeText("Hello"); app.pressKey("cmd+s"); app.getAXState()   
 | Live Wikipedia search (network-bound) | 904 ms | **739 ms** | 1.2× |
 | Article snapshot size | 230K chars | **6.2K chars** | 97% less |
 
+On [Skydive's click-the-target speed test](benchmarks/README.md#skydives-speed-test), with the model picking every click, thunder-cu clicks about 3× faster than the built-in computer use with the same model (GPT-6.1 Terra). That's still well behind Skydive, which streams the screen into the model.
+
 ## Why it's fast
 
 What makes a computer-use loop slow isn't clicking. It's **LLM round trips** and **bloated state**. thunder-cu fixes both:

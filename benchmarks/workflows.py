@@ -62,6 +62,29 @@ el('search').onclick = () => {
 </script>"""
 
 
+# Skydive's own speed test (the 60 s grid clip in the post): a target appears in a random
+# cell of a 12x12 grid; click it and the next one appears. Scores hits and avg reaction.
+AIM = """<!doctype html><meta charset=utf-8><title>Aim benchmark</title>
+<style>body{font:18px system-ui;margin:2em auto;max-width:600px}
+#g{position:relative;width:420px;height:420px;background:#1b2330;
+background-image:linear-gradient(#34405a 1px,transparent 1px),linear-gradient(90deg,#34405a 1px,transparent 1px);background-size:35px 35px}
+#g button{position:absolute;width:33px;height:33px;border:0;background:#3b9bff;padding:0}</style>
+<h1 id=s>Press Start: 60 seconds</h1><button id=start>Start</button><div id=g></div>
+<script>
+const g = document.getElementById('g'), s = document.getElementById('s');
+let hits = 0, sum = 0, shown, t = document.createElement('button');
+t.textContent = 'Target'; t.style.fontSize = '0';
+function place(){ const i = Math.floor(Math.random()*144);
+  t.style.left = (i%12)*35+1+'px'; t.style.top = Math.floor(i/12)*35+1+'px'; shown = performance.now(); }
+t.onclick = () => { hits++; sum += performance.now() - shown; place();
+  s.textContent = `Hits ${hits}, avg reaction ${Math.round(sum/hits)} ms`; };
+document.getElementById('start').onclick = e => { e.target.remove(); g.append(t); place();
+  setTimeout(() => { t.remove(); const avg = hits ? Math.round(sum/hits) : null;
+    s.textContent = `Time's up: ${hits} hits in 60 s, avg reaction ${avg} ms`;
+    fetch('aim', {method:'POST', body: JSON.stringify({hits, avg_ms: avg})}); }, 60000); };
+</script>"""
+
+
 def record(run, task, ok, **extra):
     print(json.dumps(dict(run=run, task=task, ok=ok, end_ms=time.time_ns() // 10**6, **extra)), flush=True)
 
@@ -81,13 +104,15 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def handle_task(self):
-        match = re.fullmatch(f"/{token}/([a-z0-9-]{{1,32}})/(export|import|save)?", self.path)
+        match = re.fullmatch(f"/{token}/([a-z0-9-]{{1,32}})/(export|import|save|aim)?", self.path)
         if not match or self.headers.get("Host") != host:
             return self.send_error(404)
         run, action = match.groups()
         if self.command == "GET":
             if not action:
                 return self.reply(PAGE.encode(), "text/html; charset=utf-8")
+            if action == "aim":
+                return self.reply(AIM.encode(), "text/html; charset=utf-8")
             if action != "export":
                 return self.send_error(405)
             dest = Path.home() / "Downloads" / f"cu-bench-{token}-{run}.csv"
@@ -107,6 +132,10 @@ class Handler(BaseHTTPRequestHandler):
         if not 0 < n <= len(DATA):
             return self.send_error(400)
         body = self.rfile.read(n)
+        if action == "aim":
+            d = json.loads(body)
+            record(run, "aim", True, hits=d.get("hits"), avg_ms=d.get("avg_ms"))
+            return self.reply(b"ok")
         if action == "import":
             ok = hashlib.sha256(body).hexdigest() == DIGEST
             message = b"Ledger verified"
