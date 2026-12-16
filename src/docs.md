@@ -43,6 +43,6 @@ Tabs are driven through the browser's DevTools protocol, **in the background**: 
 5. If an action fails because the user is interacting with the app, wait, call `getAXState()`, then continue.
 
 `readFile("/abs/path.txt")` (or `require("fs").readFileSync`) returns a local file's text.
-`writeFile("/abs/path.json", data)` (or `require("fs").writeFileSync`) saves a string, or JSON for any other value, under /tmp or $TMPDIR. Use it to save large results instead of returning them.
+`writeFile("/abs/path.json", data)` (or `require("fs").writeFileSync`) saves a string, or JSON for any other value, under /tmp or $TMPDIR. Use it to save large results instead of returning them. `writeFile("/tmp/shot.png", base64OrDataUrl, "base64")` writes bytes, e.g. a tab screenshot: `writeFile("/tmp/shot.png", tab.cdp("Page.captureScreenshot", {format: "png"}).data, "base64")`. Never route your own data through `tab.download`.
 
 `write(value)` (or `console.log`) adds text to the output. The value of the last expression is printed too.

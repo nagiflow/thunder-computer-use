@@ -111,13 +111,17 @@
   globalThis.console = { log: globalThis.write, info: globalThis.write, warn: globalThis.write, error: globalThis.write };
   globalThis.nodeRepl = { write: globalThis.write };
   globalThis.readFile = (path) => call("readFile", { path: String(path) });
-  // Non-strings are saved as compact JSON.
-  globalThis.writeFile = (path, data) =>
-    call("writeFile", { path: String(path), text: typeof data === "string" ? data : JSON.stringify(data) });
+  // Non-strings are saved as compact JSON; "base64" (or {encoding: "base64"}) writes bytes, e.g. a screenshot.
+  globalThis.writeFile = (path, data, enc) =>
+    call("writeFile", {
+      path: String(path),
+      text: typeof data === "string" ? data : JSON.stringify(data),
+      base64: (enc && typeof enc === "object" ? enc.encoding : enc) === "base64",
+    });
   // ponytail: agents reach for Node's fs; only readFileSync/writeFileSync are shimmed.
   globalThis.require = (m) => {
     if (m === "fs" || m === "node:fs") {
-      const fs = { readFileSync: (p) => readFile(p), writeFileSync: (p, d) => writeFile(p, d) };
+      const fs = { readFileSync: (p) => readFile(p), writeFileSync: (p, d, e) => writeFile(p, d, e) };
       return new Proxy(fs, {
         get(t, k) {
           if (k in t || typeof k === "symbol" || k === "then" || k === "toJSON") return t[k];

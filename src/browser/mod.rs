@@ -545,6 +545,14 @@ impl Browser {
     pub fn fetch_download(&mut self, tab: i64, url: &str, suggested: &str, dir: &std::path::Path) -> Result<J> {
         const MAX: u64 = 512 << 20;
         const CHUNK: u64 = 8 << 20;
+        // A data: URL needs no page (and pages' CSP may block fetching it).
+        if let Some((bytes, mime)) = data_url(url) {
+            let ext = mime.split('/').nth(1).unwrap_or("bin").split(['+', ';']).next().unwrap_or("bin");
+            let name = Some(safe_filename(suggested)).filter(|n| !n.is_empty()).unwrap_or_else(|| format!("download.{ext}"));
+            let path = unique_path(dir, &name);
+            std::fs::write(&path, &bytes).map_err(|e| format!("Cannot write {}: {e}", path.display()))?;
+            return Ok(json!({"path": path, "bytes": bytes.len(), "url": "data:", "mime": mime}));
+        }
         let meta = self.eval(tab, &format!("__thunder.fetchFile({},{MAX})", J::String(url.into())))?;
         let size = meta["size"].as_u64().unwrap_or(0);
         let mut bytes = Vec::with_capacity(size as usize);
@@ -777,6 +785,14 @@ fn unique_path(dir: &std::path::Path, name: &str) -> std::path::PathBuf {
     (2..).map(|i| dir.join(format!("{stem} ({i}){ext}"))).find(|p| !p.exists()).unwrap()
 }
 
+/// The bytes and MIME type of a base64 `data:` URL. ponytail: percent-encoded
+/// data: URLs return None and go through the page's fetch instead.
+pub fn data_url(url: &str) -> Option<(Vec<u8>, String)> {
+    let (head, body) = url.strip_prefix("data:")?.split_once(',')?;
+    let mime = head.strip_suffix(";base64")?;
+    Some((base64_decode(body)?, if mime.is_empty() { "text/plain".into() } else { mime.into() }))
+}
+
 pub fn base64_decode(s: &str) -> Option<Vec<u8>> {
     let val = |c: u8| -> Option<u32> {
         Some(match c {
@@ -813,6 +829,13 @@ mod tests {
         for s in [&b""[..], b"f", b"fo", b"foo", b"foobar", &[0u8, 255, 128, 7]] {
             assert_eq!(super::base64_decode(&crate::mcp::base64(s)).unwrap(), s);
         }
+    }
+    #[test]
+    fn data_urls() {
+        assert_eq!(super::data_url("data:image/png;base64,AP8="), Some((vec![0, 255], "image/png".into())));
+        assert_eq!(super::data_url("data:;base64,Zm9v").unwrap().1, "text/plain");
+        assert_eq!(super::data_url("data:text/plain,hi%20there"), None);
+        assert_eq!(super::data_url("https://x/a.png"), None);
     }
     #[test]
     fn filenames() {

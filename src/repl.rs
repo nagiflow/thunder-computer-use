@@ -305,7 +305,7 @@ fn modifiers(k: Option<&str>) -> Result<u64, String> {
 
 /// Writes only under the temp folders and THUNDER_WRITE_DIRS, so a prompt injection
 /// can't overwrite dotfiles. Symlinks and `..` are resolved before the check.
-fn write_file(path: &str, text: &str) -> Result<(), String> {
+fn write_file(path: &str, data: &[u8]) -> Result<(), String> {
     use std::path::{Path, PathBuf};
     let p = Path::new(path);
     let (Some(dir), Some(name)) = (p.parent().filter(|_| p.is_absolute()), p.file_name()) else {
@@ -324,7 +324,7 @@ fn write_file(path: &str, text: &str) -> Result<(), String> {
         let list: Vec<_> = roots.iter().map(|r| r.display().to_string()).collect();
         return Err(format!("only files under {} can be written; set THUNDER_WRITE_DIRS to allow more folders", list.join(", ")));
     }
-    std::fs::write(&real, text).map_err(|e| e.to_string())
+    std::fs::write(&real, data).map_err(|e| e.to_string())
 }
 
 fn dispatch(sh: &mut Shared, method: &str, a: &J) -> Result<J, String> {
@@ -347,7 +347,17 @@ fn dispatch(sh: &mut Shared, method: &str, a: &J) -> Result<J, String> {
             Ok(J::Null)
         }
         "readFile" => std::fs::read_to_string(s(a, "path")).map(J::String).map_err(|e| format!("readFile {}: {e}", s(a, "path"))),
-        "writeFile" => write_file(s(a, "path"), s(a, "text")).map(|_| J::Null).map_err(|e| format!("writeFile {}: {e}", s(a, "path"))),
+        "writeFile" => {
+            let data = if a["base64"].as_bool() == Some(true) {
+                crate::browser::data_url(s(a, "text"))
+                    .map(|(b, _)| b)
+                    .or_else(|| crate::browser::base64_decode(s(a, "text")))
+                    .ok_or("writeFile: data is not valid base64")?
+            } else {
+                s(a, "text").as_bytes().to_vec()
+            };
+            write_file(s(a, "path"), &data).map(|_| J::Null).map_err(|e| format!("writeFile {}: {e}", s(a, "path")))
+        }
         "help" => {
             sh.out.push(Item::Text(DOCS.to_string()));
             Ok(J::Null)
@@ -488,6 +498,14 @@ fn finish_download(sh: &mut Shared, tab: i64, id: i64, timeout: Duration, before
                 st["bytes"],
                 !waiting_for_name
             );
+        }
+        // The Save panel is confirmed through accessibility; without it, waiting is pointless.
+        if waiting_for_name && started.elapsed() > Duration::from_millis(500) && !crate::mac::desktop::permissions().0 {
+            return Err("The browser is waiting for a Save location, which needs Accessibility permission to answer. \
+                 Grant it to the app that launched this server (System Settings > Privacy & Security > Accessibility), \
+                 or turn off \"Ask where to save each file\" in the browser's download settings. \
+                 To save data you already have, use writeFile(\"/tmp/name.png\", base64, \"base64\")."
+                .into());
         }
         if waiting_for_name
             && started.elapsed() > Duration::from_millis(150)
@@ -729,6 +747,11 @@ mod tests {
         assert_eq!(texts(&r.run(&format!("readFile('{w}')"))), vec![r#"{"a":1}"#]);
         assert!(!r.run(&format!("writeFile('{w}', 'é')")).is_error);
         assert_eq!(texts(&r.run(&format!("readFile('{w}')"))), vec!["é"]);
+        assert!(!r.run(&format!("writeFile('{w}', 'aGk=', 'base64')")).is_error);
+        assert_eq!(texts(&r.run(&format!("readFile('{w}')"))), vec!["hi"]);
+        assert!(!r.run(&format!("require('fs').writeFileSync('{w}', 'data:text/plain;base64,b2s=', {{encoding: 'base64'}})")).is_error);
+        assert_eq!(texts(&r.run(&format!("readFile('{w}')"))), vec!["ok"]);
+        assert!(r.run(&format!("writeFile('{w}', '%%%', 'base64')")).is_error);
         assert!(r.run("writeFile('/nonexistent/x', 'y')").is_error);
         // Outside the allowed folders, including via `..` and symlinks.
         let home = std::env::var("HOME").unwrap();
