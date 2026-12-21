@@ -455,11 +455,7 @@ impl Browser {
     }
 
     pub fn goto(&mut self, tab: i64, url: &str) -> Result<()> {
-        let url = if url.contains("://") || url.starts_with("about:") || url.starts_with("data:") {
-            url.to_string()
-        } else {
-            format!("https://{url}")
-        };
+        let url = normalize_url(url)?;
         let old = self.eval(tab, "__thunder.state()").ok().and_then(|s| s["doc"].as_str().map(str::to_string));
         let r = match self.cdp(tab, "Page.navigate", json!({"url": url})) {
             // The debugger can't attach to browser pages (chrome://, new tab): load the URL with the tabs API.
@@ -787,6 +783,22 @@ fn unique_path(dir: &std::path::Path, name: &str) -> std::path::PathBuf {
 
 /// The bytes and MIME type of a base64 `data:` URL. ponytail: percent-encoded
 /// data: URLs return None and go through the page's fetch instead.
+/// Bare hosts get https://. Anything that can't be a host (an app name like
+/// "Brave Browser") is refused instead of loading https://brave%20browser/.
+fn normalize_url(url: &str) -> Result<String> {
+    let url = url.trim();
+    if url.contains("://") || url.starts_with("about:") || url.starts_with("data:") {
+        return Ok(url.to_string());
+    }
+    let host = url.split(['/', '?', '#']).next().unwrap_or("");
+    if host.is_empty() || host.contains(char::is_whitespace) || !(host.contains('.') || host.starts_with("localhost")) {
+        return Err(format!(
+            "{url:?} is not a URL. createTab/goto take a web address like \"https://example.com\"; the browser is chosen by the Thunder extension (THUNDER_BROWSER), not by name here."
+        ));
+    }
+    Ok(format!("https://{url}"))
+}
+
 pub fn data_url(url: &str) -> Option<(Vec<u8>, String)> {
     let (head, body) = url.strip_prefix("data:")?.split_once(',')?;
     let mime = head.strip_suffix(";base64")?;
@@ -829,6 +841,14 @@ mod tests {
         for s in [&b""[..], b"f", b"fo", b"foo", b"foobar", &[0u8, 255, 128, 7]] {
             assert_eq!(super::base64_decode(&crate::mcp::base64(s)).unwrap(), s);
         }
+    }
+    #[test]
+    fn urls() {
+        assert_eq!(super::normalize_url("example.com/a b").unwrap(), "https://example.com/a b");
+        assert_eq!(super::normalize_url("localhost:3000").unwrap(), "https://localhost:3000");
+        assert_eq!(super::normalize_url("http://x").unwrap(), "http://x");
+        assert!(super::normalize_url("Brave Browser").is_err());
+        assert!(super::normalize_url("google").is_err());
     }
     #[test]
     fn data_urls() {
