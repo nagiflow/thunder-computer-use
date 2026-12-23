@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Thunder Computer Use",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Lets your local AI agent (thunder-cu) operate Chrome tabs in the background, without taking over the window you're using.",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAwiUWgJ8t4TuwAo+EEKaMr/EU251qZ1jyyVGIBPuNimwbLV5XiOr2Cbbhoy8Mx6WysO88nsUkGEHxxoMM3wyTL7/dtZBqkXizr04edk/tfseWemQ+iv/KAsmFRF5nvhJMxvt5QLSTUjvwV9ljdCEElnD3SyzPnricO0wkb0M95yUmH6x561UQ3KNYzmu9CGM6Ypi1SnFN5R7OvA62XqjGKYlk2Z+iw9kxZ7q6Wv0YOJIHaHInQ2f7VpTWUjq4QY8bL8TExMJdBgBo3hswq/UytnfVAbuYA/ma8NfQM3uPTFY7GOH6gt6S7p9e8Y6avgabjtVxaORnTG5dUexg9cV2rwIDAQAB",
   "minimum_chrome_version": "116",
@@ -12,9 +12,6 @@
     "tabGroups",
     "alarms",
     "downloads"
-  ],
-  "host_permissions": [
-    "<all_urls>"
   ],
   "background": {
     "service_worker": "background.js"

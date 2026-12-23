@@ -27,6 +27,7 @@ codesign --force --sign - dist/pkg/thunder-cu
 cp -R extension README.md LICENSE dist/pkg/
 tar -czf dist/thunder-cu-macos-universal.tar.gz -C dist/pkg .
 (cd dist/pkg && zip -qr ../thunder-cu-extension.zip extension)
+scripts/store_zip.sh
 (cd dist && shasum -a 256 thunder-cu-macos-universal.tar.gz thunder-cu-extension.zip > SHA256SUMS)
 echo "Built $TAG: $(lipo -archs dist/pkg/thunder-cu)"
 ls -la dist/*.tar.gz dist/*.zip dist/SHA256SUMS

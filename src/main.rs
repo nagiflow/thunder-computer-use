@@ -93,13 +93,16 @@ fn doctor() {
     }
 }
 
-/// ID of the unpacked extension in `extension/` (fixed by the manifest key).
+/// Extensions allowed to start the bridge.
 #[cfg(target_os = "macos")]
-const EXTENSION_ID: &str = "jlhgokpighkmkakmffgiabajgaafgelc";
+const EXTENSION_IDS: [&str; 2] = [
+    "oljicfpdpoelllgjbcckcijigfaagaap", // Chrome Web Store
+    "jlhgokpighkmkakmffgiabajgaafgelc", // unpacked `extension/` (fixed by the manifest key)
+];
 
 #[cfg(target_os = "macos")]
 fn install_browser(extra: &[String]) {
-    let mut ids = vec![EXTENSION_ID.to_string()];
+    let mut ids: Vec<String> = EXTENSION_IDS.map(String::from).to_vec();
     ids.extend(extra.iter().cloned());
     match browser::host::install(&ids) {
         Ok(paths) if paths.is_empty() => {
