@@ -2,3 +2,4 @@
 *.pem
 .DS_Store
 /dist
+/.local
